@@ -1,0 +1,358 @@
+"""Dock-panel widgets: instance list, controls, history log, bridge list."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .colors import id_color_u8
+from .io_formats import HISTORY_COLUMNS, HistoryEntry
+from .qt_compat import Qt, QtCore, QtGui, QtWidgets
+
+
+class InstancePanel(QtWidgets.QWidget):
+    """Table of instances: ID, colour swatch, visibility, area, delete."""
+
+    selectionChanged = QtCore.pyqtSignal(object)  # set[int]
+    visibilityChanged = QtCore.pyqtSignal(int, bool)
+    deleteRequested = QtCore.pyqtSignal(int)
+    classToggleRequested = QtCore.pyqtSignal()
+
+    COLS = ["id", "class", "colour", "show", "area", ""]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.table = QtWidgets.QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setStretchLastSection(True)
+        self.table.itemSelectionChanged.connect(self._on_selection)
+        self.class_btn = QtWidgets.QPushButton("Convert class (filament ⇄ blob)")
+        self.class_btn.setToolTip(
+            "Toggle the class of every selected instance — e.g. fix strokes "
+            "accidentally painted with Blob mode on."
+        )
+        self.class_btn.clicked.connect(self.classToggleRequested.emit)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.table)
+        lay.addWidget(self.class_btn)
+        self._updating = False
+        self._hidden: set[int] = set()
+
+    def refresh(
+        self,
+        ids_areas: list[tuple[int, int, str]],
+        selected: set[int],
+        hidden: set[int],
+    ) -> None:
+        """`ids_areas`: [(id, area, class_name), ...]"""
+        self._updating = True
+        self._hidden = set(hidden)
+        self.table.setRowCount(len(ids_areas))
+        for row, (cid, area, cls) in enumerate(ids_areas):
+            id_item = QtWidgets.QTableWidgetItem(str(cid))
+            id_item.setData(Qt.ItemDataRole.UserRole, cid)
+            self.table.setItem(row, 0, id_item)
+
+            cls_item = QtWidgets.QTableWidgetItem(cls)
+            if cls == "blob":
+                cls_item.setForeground(QtGui.QColor(200, 120, 0))
+            self.table.setItem(row, 1, cls_item)
+
+            sw = QtWidgets.QTableWidgetItem()
+            sw.setBackground(QtGui.QColor(*id_color_u8(cid)))
+            sw.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.table.setItem(row, 2, sw)
+
+            vis = QtWidgets.QTableWidgetItem()
+            vis.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            vis.setCheckState(
+                Qt.CheckState.Unchecked if cid in hidden else Qt.CheckState.Checked
+            )
+            self.table.setItem(row, 3, vis)
+
+            self.table.setItem(row, 4, QtWidgets.QTableWidgetItem(str(area)))
+
+            btn = QtWidgets.QPushButton("✕")
+            btn.setFixedWidth(28)
+            btn.setToolTip(f"Delete instance {cid}")
+            btn.clicked.connect(lambda _=False, c=cid: self.deleteRequested.emit(c))
+            self.table.setCellWidget(row, 5, btn)
+
+        # programmatic multi-row selection (selectRow() would clear prior rows)
+        sm = self.table.selectionModel()
+        sm.clearSelection()
+        selection = QtCore.QItemSelection()
+        mdl = self.table.model()
+        for row, (cid, _a, _c) in enumerate(ids_areas):
+            if cid in selected:
+                selection.select(mdl.index(row, 0), mdl.index(row, 0))
+        sm.select(
+            selection,
+            QtCore.QItemSelectionModel.SelectionFlag.Select
+            | QtCore.QItemSelectionModel.SelectionFlag.Rows,
+        )
+        # keep the (first) selected instance's row in view
+        for row, (cid, _a, _c) in enumerate(ids_areas):
+            if cid in selected:
+                self.table.scrollToItem(self.table.item(row, 0))
+                break
+        self._updating = False
+
+    def _row_id(self, row: int) -> int | None:
+        item = self.table.item(row, 0)
+        return None if item is None else item.data(Qt.ItemDataRole.UserRole)
+
+    def _on_selection(self) -> None:
+        if self._updating:
+            return
+        sel = set()
+        for item in self.table.selectedItems():
+            if item.column() == 0:
+                sel.add(item.data(Qt.ItemDataRole.UserRole))
+        self.selectionChanged.emit(sel)
+
+    def _on_item_changed(self, item: QtWidgets.QTableWidgetItem) -> None:
+        if self._updating or item.column() != 3:
+            return
+        cid = self._row_id(item.row())
+        if cid is not None:
+            self.visibilityChanged.emit(cid, item.checkState() == Qt.CheckState.Checked)
+
+    def connect_item_changed(self):
+        self.table.itemChanged.connect(self._on_item_changed)
+
+
+class HistoryPanel(QtWidgets.QWidget):
+    """Read-only audit log matching the history CSV columns."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.table = QtWidgets.QTableWidget(0, len(HISTORY_COLUMNS))
+        self.table.setHorizontalHeaderLabels(HISTORY_COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.table.horizontalHeader().setStretchLastSection(True)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.table)
+
+    def set_entries(self, entries: list[HistoryEntry]) -> None:
+        self.table.setRowCount(len(entries))
+        for row, e in enumerate(entries):
+            for col, val in enumerate(e.row()):
+                self.table.setItem(row, col, QtWidgets.QTableWidgetItem(val))
+        self.table.scrollToBottom()
+
+    def append_entry(self, e: HistoryEntry) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        for col, val in enumerate(e.row()):
+            self.table.setItem(row, col, QtWidgets.QTableWidgetItem(val))
+        self.table.scrollToBottom()
+
+
+class BridgePanel(QtWidgets.QWidget):
+    """Gap-bridge suggestions with one-click accept."""
+
+    refreshRequested = QtCore.pyqtSignal()
+    acceptRequested = QtCore.pyqtSignal(int)  # index into current suggestion list
+    hoveredChanged = QtCore.pyqtSignal(int)  # -1 = none
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.refresh_btn = QtWidgets.QPushButton("Find gap bridges (G)")
+        self.refresh_btn.clicked.connect(self.refreshRequested.emit)
+        self.list = QtWidgets.QListWidget()
+        self.list.currentRowChanged.connect(self.hoveredChanged.emit)
+        self.accept_btn = QtWidgets.QPushButton("Accept selected bridge")
+        self.accept_btn.clicked.connect(self._accept_current)
+        self.list.itemDoubleClicked.connect(lambda _item: self._accept_current())
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.refresh_btn)
+        lay.addWidget(self.list)
+        lay.addWidget(self.accept_btn)
+
+    def _accept_current(self) -> None:
+        row = self.list.currentRow()
+        if row >= 0:
+            self.acceptRequested.emit(row)
+
+    def set_suggestions(self, labels: list[str]) -> None:
+        self.list.clear()
+        self.list.addItems(labels)
+        self.accept_btn.setEnabled(bool(labels))
+
+
+class _SliderRow(QtWidgets.QWidget):
+    """Labelled slider mapping an integer track to a float range."""
+
+    valueChanged = QtCore.pyqtSignal(float)
+
+    def __init__(self, label: str, lo: float, hi: float, value: float, fmt: str = "{:.2f}", steps: int = 200, parent=None):
+        super().__init__(parent)
+        self.lo, self.hi, self.steps, self.fmt = lo, hi, steps, fmt
+        self.slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(0, steps)
+        self.value_label = QtWidgets.QLabel()
+        self.value_label.setMinimumWidth(44)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        name = QtWidgets.QLabel(label)
+        name.setMinimumWidth(110)
+        lay.addWidget(name)
+        lay.addWidget(self.slider, 1)
+        lay.addWidget(self.value_label)
+        self.slider.valueChanged.connect(self._emit)
+        self.set_value(value)
+
+    def value(self) -> float:
+        return self.lo + (self.hi - self.lo) * self.slider.value() / self.steps
+
+    def set_value(self, v: float) -> None:
+        t = int(round((v - self.lo) / (self.hi - self.lo) * self.steps))
+        self.slider.setValue(int(np.clip(t, 0, self.steps)))
+        self.value_label.setText(self.fmt.format(self.value()))
+
+    def _emit(self) -> None:
+        self.value_label.setText(self.fmt.format(self.value()))
+        self.valueChanged.emit(self.value())
+
+
+class ControlsPanel(QtWidgets.QWidget):
+    """Brush / assist / view settings. MainWindow connects to the widgets."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+
+        def group(title: str) -> QtWidgets.QVBoxLayout:
+            box = QtWidgets.QGroupBox(title)
+            v = QtWidgets.QVBoxLayout(box)
+            v.setSpacing(2)
+            lay.addWidget(box)
+            return v
+
+        g = group("Brush")
+        self.brush_radius = _SliderRow("radius (px)", 0.5, 40.0, 4.0, "{:.1f}")
+        g.addWidget(self.brush_radius)
+        self.erase_active_only = QtWidgets.QCheckBox("Erase/cut only the selected instance(s)")
+        g.addWidget(self.erase_active_only)
+        self.paint_into_selected = QtWidgets.QCheckBox("Paint adds to selected instance")
+        self.paint_into_selected.setToolTip(
+            "Off: every stroke creates a new instance.  On: strokes extend the selected instance."
+        )
+        g.addWidget(self.paint_into_selected)
+
+        g = group("Smart assists")
+        self.auto_smooth = QtWidgets.QCheckBox("Auto-smooth strokes on placement")
+        self.auto_smooth.setChecked(True)
+        g.addWidget(self.auto_smooth)
+        self.smooth_strength = _SliderRow("centerline smoothing", 0.0, 20.0, 4.0, "{:.1f}")
+        g.addWidget(self.smooth_strength)
+        self.width_smooth = _SliderRow("width smoothing", 0.0, 1.0, 0.35)
+        self.width_smooth.setToolTip(
+            "Dynamic width only: how much the local FWHM width profile is pulled\n"
+            "toward the instance median. 0 = fully local variation, 1 = uniform width."
+        )
+        g.addWidget(self.width_smooth)
+        wm_row = QtWidgets.QHBoxLayout()
+        wm_row.addWidget(QtWidgets.QLabel("ribbon width"))
+        self.width_method = QtWidgets.QComboBox()
+        self.width_method.addItem("dynamic (FWHM profile)", "dynamic")
+        self.width_method.addItem("consistent (FWHM median)", "consistent")
+        self.width_method.addItem("painted (area/length)", "painted")
+        self.width_method.setToolTip(
+            "How re-rendered ribbons get their width:\n"
+            "consistent — one width per instance, the median of perpendicular FWHM\n"
+            "    intensity profiles (falls back to area/length if the image gives no signal)\n"
+            "dynamic — locally varying width from the FWHM profile (despiked,\n"
+            "    interpolated across crossings, smoothed along the length)\n"
+            "painted — constant width = painted area / centerline length, image ignored"
+        )
+        wm_row.addWidget(self.width_method, 1)
+        g.addLayout(wm_row)
+        self.auto_center = QtWidgets.QCheckBox("Auto-center centerline on ridge")
+        self.auto_center.setChecked(True)
+        self.auto_center.setToolTip(
+            "On re-render, shift the centerline onto the measured intensity crest —\n"
+            "corrects strokes painted slightly off the filament. Off: keep exactly\n"
+            "where you painted. Inactive when ribbon width is 'painted'."
+        )
+        g.addWidget(self.auto_center)
+
+        def _sync_width_widgets(_index: int = 0) -> None:
+            data = self.width_method.currentData()
+            self.width_smooth.setEnabled(data == "dynamic")
+            self.auto_center.setEnabled(data != "painted")
+
+        self.width_method.currentIndexChanged.connect(_sync_width_widgets)
+        _sync_width_widgets()
+        self.ridge_snap = QtWidgets.QCheckBox("Ridge snapping while painting (R)")
+        self.ridge_snap.setToolTip(
+            "Pull the stroke toward the nearest intensity ridge. Turn off to draw exactly where you point."
+        )
+        g.addWidget(self.ridge_snap)
+        self.snap_strength = _SliderRow("snap strength", 0.0, 1.0, 0.85)
+        g.addWidget(self.snap_strength)
+        pol_row = QtWidgets.QHBoxLayout()
+        pol_row.addWidget(QtWidgets.QLabel("filament polarity"))
+        self.polarity = QtWidgets.QComboBox()
+        self.polarity.addItems(["auto", "bright", "dark"])
+        pol_row.addWidget(self.polarity, 1)
+        g.addLayout(pol_row)
+
+        g = group("View (display only)")
+        self.overlay_opacity = _SliderRow("overlay opacity", 0.0, 1.0, 0.72)
+        g.addWidget(self.overlay_opacity)
+        self.show_filaments = QtWidgets.QCheckBox("Show filament instances")
+        self.show_filaments.setChecked(True)
+        g.addWidget(self.show_filaments)
+        self.show_blobs = QtWidgets.QCheckBox("Show blob instances")
+        self.show_blobs.setChecked(True)
+        g.addWidget(self.show_blobs)
+        self.brightness = _SliderRow("brightness", -0.5, 0.5, 0.0)
+        g.addWidget(self.brightness)
+        self.contrast = _SliderRow("contrast", 0.2, 3.0, 1.0)
+        g.addWidget(self.contrast)
+        self.gamma = _SliderRow("gamma", 0.2, 3.0, 1.0)
+        g.addWidget(self.gamma)
+
+        g = group("Save options")
+        rule_row = QtWidgets.QHBoxLayout()
+        rule_row.addWidget(QtWidgets.QLabel("label overlap rule"))
+        self.overlap_rule = QtWidgets.QComboBox()
+        self.overlap_rule.addItems(
+            ["longest", "lowest", "highest", "random", "brightest", "darkest"]
+        )
+        self.overlap_rule.setToolTip(
+            "The flat _labels.tif stores one ID per pixel, so crossings need a winner:\n"
+            "longest — largest-area instance on top (default)\n"
+            "lowest / highest — smallest / largest ID on top\n"
+            "random — reproducible random winner\n"
+            "brightest / darkest — instance with the higher / lower median grey value\n"
+            "    in the SEM image on top (the npz always keeps the full overlap)"
+        )
+        rule_row.addWidget(self.overlap_rule, 1)
+        g.addLayout(rule_row)
+        self.save_alpha = _SliderRow("overlay alpha", 0.0, 1.0, 0.72)
+        g.addWidget(self.save_alpha)
+        self.save_dim = _SliderRow("background dim", 0.1, 1.0, 1.0)
+        g.addWidget(self.save_dim)
+        self.save_gain = _SliderRow("colour gain", 0.2, 2.0, 1.0)
+        g.addWidget(self.save_gain)
+
+        self.width_label = QtWidgets.QLabel("width: —")
+        self.width_label.setWordWrap(True)
+        lay.addWidget(self.width_label)
+        lay.addStretch(1)

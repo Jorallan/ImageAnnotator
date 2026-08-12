@@ -1,0 +1,33 @@
+"""Application entry point: `python run_annotator.py [image-or-folder]`."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from .qt_compat import QT6, QtCore, QtWidgets
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv if argv is None else argv)
+    if not QT6:  # crisp UI on high-DPI displays under Qt5
+        QtWidgets.QApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_EnableHighDpiScaling, True)
+    app = QtWidgets.QApplication(argv)
+    app.setApplicationName("Filament Annotator")
+
+    from .mainwindow import MainWindow
+
+    win = MainWindow()
+    win.show()
+
+    if len(argv) > 1:
+        target = Path(argv[1])
+        if target.is_dir():
+            win.open_folder(target)
+        elif target.exists():
+            win.open_image(target)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

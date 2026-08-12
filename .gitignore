@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+_offscreen_check/
+demo/demo_sem.png
+demo/demo_sem_manual/
