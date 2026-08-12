@@ -1,7 +1,12 @@
-# Filament Annotator
+# Filament Annotator (v2)
 
 Interactive instance-segmentation tool for greyscale SEM images of thin, curved,
-crossing filaments. Each filament is painted as its own numbered instance;
+crossing filaments. **v2** adds a ribbon UI (Home / Annotate / Analyze / View), a
+multi-image viewer bar (annotate several images side by side, each saved to its
+own `_manual` folder), Line and Path tools with one-keystroke rasterization,
+Otsu-based "auto-segment stroke", an auto-increment-instance toggle and an
+incremental overlay compositor for snappier editing. The stable single-image
+v1 is preserved as the git tag `v1.0` (`git checkout v1.0`). Each filament is painted as its own numbered instance;
 **overlapping pixels can belong to several instances at once** (the data model is
 per-instance masks, not a flat label image). A second instance class, **blobs**
 (area-like regions), can be annotated alongside filaments and is kept strictly
@@ -80,7 +85,9 @@ parentheses (Paint (B̲)).
 
 | Key | Action |
 | --- | ------ |
-| `P` (or `B`) | Paint tool — each stroke creates a new instance (or extends the selected one if "Paint adds to selected instance" is on) |
+| `P` (or `B`) | Paint tool — freehand stroke |
+| `L` | Line tool — drag a straight segment |
+| `A` | Path tool — click to place vertices; `Enter` / double-click / the *Rasterize* button renders the path through the smoothing + width pipeline; `Backspace` removes the last vertex, `Esc` cancels |
 | `E` | Erase tool (brush) — optionally restricted to the selected instance(s) |
 | `C` | Cut tool — erases like the erase brush, then auto-splits any instance that got disconnected into separate instances |
 | `S` | Select tool — click an instance (`Ctrl`/`Shift`+click to multi-select; repeated clicks on an overlap cycle through its owners) |
@@ -159,6 +166,34 @@ Scores tab, centres) the instance on the canvas.
   instances that are close and roughly collinear are suggested as dashed lines.
   Double-click (or *Accept*) joins the two instances and paints the connecting
   segment — nothing is ever applied automatically.
+
+## Multiple images (Images panel)
+
+*Open image(s)* accepts several files at once; each open image appears as a
+thumbnail in the **Images** dock with a ● marker when it has unsaved changes.
+Every image keeps its own independent annotation, history, undo stack and view;
+click a thumbnail to switch. `Ctrl+S` saves the current image,
+*Save all* (`Ctrl+Alt+S`) saves every dirty one. Opening an already-open file
+just switches to it.
+
+## Auto-segment stroke (Otsu)
+
+Enable *Snap strokes to the structure underneath* in the Controls dock and
+scribble roughly over a structure with a fat brush: an Otsu threshold computed
+from the pixels **under the stroke** keeps only the actual structure (bright or
+dark per the polarity setting), never leaking outside the scribble. Options:
+*Smooth* (morphological closing, radius slider) and *Force connectivity* (keep
+only the largest connected piece — discards specks of neighbouring structures
+the scribble grazed). While enabled it replaces ribbon smoothing — press `M`
+afterwards if you also want the centerline cleanup. Works for filaments and
+blobs alike; logged as `otsu=1` in the history.
+
+## Instance numbering
+
+*Auto-increment instance after each stroke* (Brush section, default on): every
+stroke starts a fresh instance. Turn it **off** to build one instance from
+several strokes — each stroke keeps adding to the currently selected instance
+(the last painted one is selected automatically).
 
 ## Blob instances
 

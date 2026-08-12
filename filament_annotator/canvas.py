@@ -11,6 +11,8 @@ from .qt_compat import Qt, QtCore, QtGui, QtWidgets, mouse_pos
 
 class Tool(Enum):
     PAINT = "paint"
+    LINE = "line"
+    PATH = "path"
     ERASE = "erase"
     CUT = "cut"
     SELECT = "select"
@@ -90,6 +92,9 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
 
         self._stroke: list[np.ndarray] = []
         self._raw_last: np.ndarray | None = None
+        self._line_anchor: np.ndarray | None = None  # LINE tool press point
+        self._path_pts: list[np.ndarray] = []  # PATH tool vertices
+        self._hover_rc: np.ndarray | None = None
         self._panning = False
         self._space_down = False
         self._pan_start = QtCore.QPoint()
@@ -107,6 +112,16 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
 
     def set_overlay(self, qimage: QtGui.QImage) -> None:
         self.overlay_item.setPixmap(QtGui.QPixmap.fromImage(qimage))
+
+    def clear_content(self) -> None:
+        """Blank every layer (all documents closed)."""
+        self.cancel_path()
+        for item in (
+            self.bg_item, self.overlay_item, self.selection_item, self.heatmap_item
+        ):
+            item.setPixmap(QtGui.QPixmap())
+        self._heat_peak = None
+        self._image_set = False
 
     def set_overlay_opacity(self, opacity: float) -> None:
         self.overlay_item.setOpacity(opacity)
@@ -177,8 +192,34 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
         p.restore()
 
     def set_tool(self, tool: Tool) -> None:
+        if self.tool == Tool.PATH and tool != Tool.PATH:
+            self.cancel_path()
         self.tool = tool
+        self._line_anchor = None
         self._update_cursor_shape()
+
+    # ---------------- PATH tool state ----------------
+
+    def cancel_path(self) -> None:
+        self._path_pts = []
+        self.preview_item.setPath(QtGui.QPainterPath())
+
+    def pop_path_vertex(self) -> None:
+        if self._path_pts:
+            self._path_pts.pop()
+            self._update_path_preview()
+
+    def finish_path(self) -> None:
+        """Rasterize the current path (Enter / double-click / ribbon button)."""
+        if len(self._path_pts) >= 2:
+            pts = np.asarray(self._path_pts, dtype=np.float64)
+            self.cancel_path()
+            self.strokeFinished.emit(pts, Tool.PATH)
+        else:
+            self.cancel_path()
+
+    def has_open_path(self) -> bool:
+        return bool(self._path_pts)
 
     def set_brush_radius(self, r: float) -> None:
         self.brush_radius = float(np.clip(r, 0.5, 100.0))
@@ -238,6 +279,16 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
         if ev.key() == Qt.Key.Key_Escape and self._crop_anchor is not None:
             self._cancel_crop_drag()
             return
+        if self.tool == Tool.PATH and self._path_pts:
+            if ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.finish_path()
+                return
+            if ev.key() == Qt.Key.Key_Backspace:
+                self.pop_path_vertex()
+                return
+            if ev.key() == Qt.Key.Key_Escape:
+                self.cancel_path()
+                return
         super().keyPressEvent(ev)
 
     def keyReleaseEvent(self, ev):
@@ -266,6 +317,12 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
                 self.crop_rect_item.setRect(sp.x(), sp.y(), 0, 0)
                 self.crop_rect_item.setVisible(True)
                 return
+            if self.tool == Tool.LINE:
+                self._line_anchor = rc
+                self._update_line_preview(rc)
+                return
+            if self.tool == Tool.PATH:
+                return  # vertex added on release (click, not drag)
             if self.tool == Tool.PAINT and self.snap_fn is not None and self.snap_begin_fn is not None:
                 self.snap_begin_fn()
             self._stroke = [rc]
@@ -283,8 +340,16 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - d.y())
             return
         rc = self.scene_rc(pos)
+        self._hover_rc = rc
         self.cursorMoved.emit(rc[0], rc[1])
         self._move_cursor_circle(self.mapToScene(pos.toPoint()))
+
+        if self._line_anchor is not None:
+            self._update_line_preview(rc)
+            return
+        if self.tool == Tool.PATH and self._path_pts:
+            self._update_path_preview()
+            return
 
         if self._crop_anchor is not None:
             sp = self.mapToScene(pos.toPoint())
@@ -325,6 +390,20 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
             if r1 - r0 >= 16 and c1 - c0 >= 16:  # ignore accidental tiny drags
                 self.cropSelected.emit(r0, r1, c0, c1)
             return
+        if ev.button() == Qt.MouseButton.LeftButton and self._line_anchor is not None:
+            start = self._line_anchor
+            self._line_anchor = None
+            end = self.scene_rc(mouse_pos(ev))
+            self.preview_item.setPath(QtGui.QPainterPath())
+            if np.linalg.norm(end - start) >= 2.0:
+                self.strokeFinished.emit(
+                    np.asarray([start, end], dtype=np.float64), Tool.LINE
+                )
+            return
+        if ev.button() == Qt.MouseButton.LeftButton and self.tool == Tool.PATH and self._image_set:
+            self._path_pts.append(self.scene_rc(mouse_pos(ev)))
+            self._update_path_preview()
+            return
         if ev.button() == Qt.MouseButton.LeftButton and self._stroke:
             pts = np.asarray(self._stroke, dtype=np.float64)
             self._stroke = []
@@ -333,6 +412,12 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
             self.strokeFinished.emit(pts, self.tool)
             return
         super().mouseReleaseEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        if self.tool == Tool.PATH and ev.button() == Qt.MouseButton.LeftButton:
+            self.finish_path()
+            return
+        super().mouseDoubleClickEvent(ev)
 
     def leaveEvent(self, ev):
         self.cursor_item.setVisible(False)
@@ -352,16 +437,7 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
         self.cursor_item.setRect(scene_pos.x() - r, scene_pos.y() - r, 2 * r, 2 * r)
         self.cursor_item.setVisible(True)
 
-    def _update_preview(self) -> None:
-        if not self._stroke:
-            return
-        path = QtGui.QPainterPath()
-        p0 = self._stroke[0]
-        path.moveTo(p0[1] + 0.5, p0[0] + 0.5)
-        for p in self._stroke[1:]:
-            path.lineTo(p[1] + 0.5, p[0] + 0.5)
-        if len(self._stroke) == 1:
-            path.lineTo(p0[1] + 0.5001, p0[0] + 0.5001)
+    def _preview_pen(self) -> QtGui.QPen:
         color = _PREVIEW_COLORS.get(self.tool)
         if color is None:
             if self.pending_color_fn is not None:
@@ -372,5 +448,40 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
         pen = QtGui.QPen(color, 2 * self.brush_radius)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        self.preview_item.setPen(pen)
+        return pen
+
+    def _update_line_preview(self, end_rc: np.ndarray) -> None:
+        if self._line_anchor is None:
+            return
+        path = QtGui.QPainterPath()
+        path.moveTo(self._line_anchor[1] + 0.5, self._line_anchor[0] + 0.5)
+        path.lineTo(end_rc[1] + 0.5, end_rc[0] + 0.5)
+        self.preview_item.setPen(self._preview_pen())
+        self.preview_item.setPath(path)
+
+    def _update_path_preview(self) -> None:
+        path = QtGui.QPainterPath()
+        if self._path_pts:
+            p0 = self._path_pts[0]
+            path.moveTo(p0[1] + 0.5, p0[0] + 0.5)
+            for p in self._path_pts[1:]:
+                path.lineTo(p[1] + 0.5, p[0] + 0.5)
+            if self._hover_rc is not None:
+                path.lineTo(self._hover_rc[1] + 0.5, self._hover_rc[0] + 0.5)
+            if len(self._path_pts) == 1 and self._hover_rc is None:
+                path.lineTo(p0[1] + 0.5001, p0[0] + 0.5001)
+        self.preview_item.setPen(self._preview_pen())
+        self.preview_item.setPath(path)
+
+    def _update_preview(self) -> None:
+        if not self._stroke:
+            return
+        path = QtGui.QPainterPath()
+        p0 = self._stroke[0]
+        path.moveTo(p0[1] + 0.5, p0[0] + 0.5)
+        for p in self._stroke[1:]:
+            path.lineTo(p[1] + 0.5, p[0] + 0.5)
+        if len(self._stroke) == 1:
+            path.lineTo(p0[1] + 0.5001, p0[0] + 0.5001)
+        self.preview_item.setPen(self._preview_pen())
         self.preview_item.setPath(path)

@@ -1,0 +1,290 @@
+"""v2 features: multi-image documents, ribbon, line/path tools, Otsu
+auto-segment, auto-increment, incremental overlay renderer."""
+
+import os
+
+import numpy as np
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from filament_annotator import processing as proc
+from filament_annotator.model import AnnotationModel
+from filament_annotator.render import OverlayRenderer
+
+
+# ---------------------------------------------------------------- otsu ------
+
+
+def test_otsu_level_bimodal():
+    vals = np.concatenate([np.full(500, 40), np.full(500, 200)]).astype(np.uint8)
+    t = proc.otsu_level(vals)
+    assert 40 <= t < 200
+
+
+def test_otsu_segment_keeps_structure_only():
+    """Scribble wider than a bright band -> only the band survives."""
+    rng = np.random.default_rng(0)
+    img = np.clip(rng.normal(60, 8, (80, 120)), 0, 255).astype(np.uint8)
+    img[30:38, :] = 210  # bright horizontal band
+    # scribble: rows 20..50 x cols 10..110 (much fatter than the band)
+    scribble = []
+    for r in range(20, 50):
+        scribble.extend(r * 120 + np.arange(10, 110))
+    scribble = np.asarray(scribble, dtype=np.int64)
+
+    seg = proc.otsu_segment_stroke(
+        img, scribble, polarity=1, smooth=False, force_connectivity=False
+    )
+    rows = np.unique(seg // 120)
+    assert set(rows) <= set(range(29, 39))  # only band rows (±closing none)
+    assert len(seg) > 500
+    # never leaks outside the scribble
+    assert set(seg.tolist()) <= set(scribble.tolist())
+
+
+def test_otsu_force_connectivity_drops_specks():
+    rng = np.random.default_rng(1)
+    img = np.clip(rng.normal(60, 5, (80, 120)), 0, 255).astype(np.uint8)
+    img[30:36, 10:100] = 210  # main band
+    img[50:53, 20:24] = 220  # disconnected bright speck
+    scribble = []
+    for r in range(25, 60):
+        scribble.extend(r * 120 + np.arange(5, 110))
+    scribble = np.asarray(scribble, dtype=np.int64)
+
+    both = proc.otsu_segment_stroke(img, scribble, smooth=False, force_connectivity=False)
+    assert (both // 120 >= 50).any()  # speck present without connectivity
+    only = proc.otsu_segment_stroke(img, scribble, smooth=False, force_connectivity=True)
+    assert not (only // 120 >= 50).any()  # dropped with connectivity
+
+
+def test_otsu_dark_polarity():
+    rng = np.random.default_rng(2)
+    img = np.clip(rng.normal(190, 6, (60, 80)), 0, 255).astype(np.uint8)
+    img[25:31, 5:75] = 30  # dark band
+    scribble = []
+    for r in range(18, 40):
+        scribble.extend(r * 80 + np.arange(5, 75))
+    seg = proc.otsu_segment_stroke(
+        img, np.asarray(scribble), polarity=-1, smooth=False, force_connectivity=True
+    )
+    rows = np.unique(seg // 80)
+    assert set(rows) <= set(range(24, 32))
+
+
+# ------------------------------------------------- incremental renderer -----
+
+
+def test_incremental_renderer_matches_full_recompute():
+    rng = np.random.default_rng(3)
+    shape = (40, 50)
+    m = AnnotationModel(shape=shape)
+    for _ in range(6):
+        m.create_instance(rng.choice(2000, size=rng.integers(30, 120), replace=False))
+    ids = m.ids()
+
+    inc = OverlayRenderer(shape)
+
+    def full(hidden, selected):
+        fresh = OverlayRenderer(shape)
+        return fresh.recompute(m, hidden, selected).copy()
+
+    # initial
+    np.testing.assert_array_equal(inc.recompute(m, set(), set()), full(set(), set()))
+    # mutate an instance (array replaced -> identity diff must catch it)
+    m.add_pixels(ids[0], np.arange(1500, 1560))
+    np.testing.assert_array_equal(inc.recompute(m, set(), set()), full(set(), set()))
+    # hide / unhide
+    np.testing.assert_array_equal(inc.recompute(m, {ids[1]}, set()), full({ids[1]}, set()))
+    np.testing.assert_array_equal(inc.recompute(m, set(), set()), full(set(), set()))
+    # delete + create
+    m.delete_instance(ids[2])
+    nid, _ = m.create_instance(np.arange(100, 220))
+    np.testing.assert_array_equal(inc.recompute(m, set(), set()), full(set(), set()))
+    # snapshot/restore (undo path)
+    snap = m.snapshot()
+    m.remove_pixels(ids[0], np.arange(1500, 1560))
+    inc.recompute(m, set(), set())
+    m.restore(snap)
+    np.testing.assert_array_equal(inc.recompute(m, set(), set()), full(set(), set()))
+    # selection highlight still applied
+    out_sel = inc.recompute(m, set(), {ids[0]})
+    np.testing.assert_array_equal(out_sel, full(set(), {ids[0]}))
+
+
+# ------------------------------------------------------------- GUI (v2) -----
+
+
+_APP = None  # strong reference — an unbound QApplication is destroyed instantly
+
+
+def _mkwin(tmp_path, n=2):
+    global _APP
+    from PIL import Image
+
+    from demo.make_demo_image import make_demo
+    from filament_annotator.qt_compat import QtWidgets
+    from filament_annotator.mainwindow import MainWindow
+
+    _APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    w = MainWindow()
+    paths = []
+    for k in range(n):
+        p = tmp_path / f"img{k}.png"
+        Image.fromarray(make_demo(shape=(160, 200), n_filaments=3, seed=k)).save(p)
+        paths.append(p)
+    return w, paths
+
+
+def hstroke(y, x0, x1, n=40):
+    xs = np.linspace(x0, x1, n)
+    return np.stack([np.full(n, float(y)), xs], axis=1)
+
+
+def test_multi_document_independence(tmp_path):
+    from filament_annotator.canvas import Tool
+
+    w, paths = _mkwin(tmp_path)
+    w.open_image(paths[0])
+    w.open_image(paths[1])
+    assert len(w.documents) == 2
+    assert w._doc_index == 1  # newest active
+    assert w.images_panel.list.count() == 2
+
+    w.on_stroke(hstroke(40, 10, 180), Tool.PAINT)
+    assert len(w.model.ids()) == 1
+    assert w.documents[1].dirty and not w.documents[0].dirty
+
+    w.switch_document(0)
+    assert w.model.ids() == []  # first image untouched
+    w.on_stroke(hstroke(60, 10, 180), Tool.PAINT)
+    w.on_stroke(hstroke(90, 10, 180), Tool.PAINT)
+    assert len(w.model.ids()) == 2
+
+    w.switch_document(1)
+    assert len(w.model.ids()) == 1  # state preserved across switches
+
+    # opening an already-open path just switches
+    w.open_image(paths[0])
+    assert len(w.documents) == 2 and w._doc_index == 0
+
+    # save all writes both annotations
+    w.save_all_documents()
+    assert not any(d.dirty for d in w.documents)
+    for d in w.documents:
+        assert d.session.path("multilabel", "npz").exists()
+
+    # closing a clean document
+    w.close_document(1)
+    assert len(w.documents) == 1
+    w.close_document(0)
+    assert w.model is None and w._doc is None
+    w.close()
+
+
+def test_line_and_path_tools(tmp_path):
+    from filament_annotator.canvas import Tool
+
+    w, paths = _mkwin(tmp_path, n=1)
+    w.open_image(paths[0])
+    w.controls.auto_smooth.setChecked(True)
+
+    # LINE: two endpoints -> full pipeline instance
+    w.on_stroke(np.array([[30.0, 10.0], [40.0, 180.0]]), Tool.LINE)
+    assert len(w.model.ids()) == 1
+    assert "smoothed=1" in w.history[-1].note
+
+    # PATH: vertices placed on the canvas, then rasterized via finish_path
+    w.set_tool(Tool.PATH)
+    for rc in ([80.0, 20.0], [95.0, 80.0], [85.0, 140.0], [100.0, 185.0]):
+        w.canvas._path_pts.append(np.asarray(rc))
+    assert w.canvas.has_open_path()
+    w.canvas.finish_path()
+    assert len(w.model.ids()) == 2
+    assert "smoothed=1" in w.history[-1].note
+    assert not w.canvas.has_open_path()
+
+    # Backspace/cancel handling
+    w.canvas._path_pts.append(np.asarray([10.0, 10.0]))
+    w.canvas.pop_path_vertex()
+    assert not w.canvas.has_open_path()
+    w.canvas.finish_path()  # nothing to rasterize; must not crash
+    assert len(w.model.ids()) == 2
+
+    w._dirty = False
+    w.close()
+
+
+def test_auto_increment_toggle(tmp_path):
+    from filament_annotator.canvas import Tool
+
+    w, paths = _mkwin(tmp_path, n=1)
+    w.open_image(paths[0])
+
+    assert w.controls.auto_increment.isChecked()  # default: new instance per stroke
+    w.on_stroke(hstroke(30, 10, 180), Tool.PAINT)
+    w.on_stroke(hstroke(60, 10, 180), Tool.PAINT)
+    assert len(w.model.ids()) == 2
+
+    # off: strokes keep extending the CURRENT instance (the selected one)
+    w.controls.auto_increment.setChecked(False)
+    w._clear_selection()  # nothing current yet -> first stroke starts #3
+    w.on_stroke(hstroke(90, 10, 180), Tool.PAINT)
+    third = w.model.ids()[-1]
+    area1 = w.model.area(third)
+    w.on_stroke(hstroke(110, 10, 180), Tool.PAINT)
+    assert len(w.model.ids()) == 3  # still three instances
+    assert w.model.area(third) > area1  # the third one grew
+
+    # with #2 selected instead, strokes extend #2
+    w.selected = {2}
+    before = w.model.area(2)
+    w.on_stroke(hstroke(130, 10, 180), Tool.PAINT)
+    assert len(w.model.ids()) == 3
+    assert w.model.area(2) > before
+
+    w._dirty = False
+    w.close()
+
+
+def test_otsu_gui_stroke(tmp_path):
+    """Otsu auto-segment: the painted instance hugs the ridge, not the brush."""
+    from PIL import Image
+
+    global _APP
+    from filament_annotator.canvas import Tool
+    from filament_annotator.qt_compat import QtWidgets
+    from filament_annotator.mainwindow import MainWindow
+
+    _APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    rng = np.random.default_rng(5)
+    img = np.clip(rng.normal(50, 6, (160, 220)), 0, 255).astype(np.uint8)
+    img[70:78, 10:210] = 200  # wide bright band
+    p = tmp_path / "band.png"
+    Image.fromarray(img).save(p)
+
+    w = MainWindow()
+    w.open_image(p)
+    w.controls.polarity.setCurrentText("bright")
+    w.controls.otsu_enabled.setChecked(True)
+    w.canvas.set_brush_radius(12.0)  # sloppy fat brush
+
+    w.on_stroke(hstroke(74, 20, 200), Tool.PAINT)
+    cid = w.model.ids()[0]
+    assert "otsu=1" in w.history[-1].note
+    rows = np.unique(w.model.instances[cid] // 220)
+    assert rows.min() >= 68 and rows.max() <= 80  # hugs the band, not the brush
+
+    w._dirty = False
+    w.close()
+
+
+def test_ribbon_structure(tmp_path):
+    w, _paths = _mkwin(tmp_path, n=1)
+    tabs = [w.ribbon.tabText(i) for i in range(w.ribbon.count())]
+    assert tabs == ["Home", "Annotate", "Analyze", "View"]
+    from filament_annotator.canvas import Tool
+
+    for t in (Tool.LINE, Tool.PATH):
+        assert t in w.tool_actions
+    w.close()

@@ -9,6 +9,119 @@ from .io_formats import HISTORY_COLUMNS, HistoryEntry
 from .qt_compat import Qt, QtCore, QtGui, QtWidgets
 
 
+class CollapsibleBox(QtWidgets.QWidget):
+    """Accordion-style section: arrow header + collapsible body (multi-open)."""
+
+    def __init__(self, title: str, expanded: bool = True, parent=None):
+        super().__init__(parent)
+        self.toggle = QtWidgets.QToolButton()
+        self.toggle.setText(title)
+        self.toggle.setCheckable(True)
+        self.toggle.setChecked(expanded)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.toggle.setStyleSheet(
+            "QToolButton { border: none; font-weight: bold; padding: 3px; }"
+        )
+        self.toggle.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed
+        )
+        self.body = QtWidgets.QWidget()
+        self.body_layout = QtWidgets.QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(8, 2, 2, 6)
+        self.body_layout.setSpacing(2)
+        self.body.setVisible(expanded)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.toggle)
+        lay.addWidget(self.body)
+        line = QtWidgets.QFrame()
+        line.setFrameShape(QtWidgets.QFrame.Shape.HLine)
+        line.setFrameShadow(QtWidgets.QFrame.Shadow.Sunken)
+        lay.addWidget(line)
+        self.toggle.toggled.connect(self._on_toggled)
+
+    def _on_toggled(self, on: bool) -> None:
+        self.body.setVisible(on)
+        self.toggle.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+
+    def addWidget(self, w: QtWidgets.QWidget) -> None:
+        self.body_layout.addWidget(w)
+
+    def addLayout(self, l) -> None:
+        self.body_layout.addLayout(l)
+
+
+class ImagesPanel(QtWidgets.QWidget):
+    """Multi-image viewer bar: thumbnail list of open documents."""
+
+    docSelected = QtCore.pyqtSignal(int)
+    docCloseRequested = QtCore.pyqtSignal(int)
+    openRequested = QtCore.pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.open_btn = QtWidgets.QPushButton("Open image(s)…")
+        self.open_btn.clicked.connect(self.openRequested.emit)
+        self.list = QtWidgets.QListWidget()
+        self.list.setIconSize(QtCore.QSize(72, 72))
+        self.list.setSpacing(2)
+        self.list.itemClicked.connect(
+            lambda item: self.docSelected.emit(self.list.row(item))
+        )
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._menu)
+        self.close_btn = QtWidgets.QPushButton("Close image")
+        self.close_btn.clicked.connect(self._close_current)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.addWidget(self.open_btn)
+        lay.addWidget(self.list, 1)
+        lay.addWidget(self.close_btn)
+        self._updating = False
+
+    def _close_current(self):
+        row = self.list.currentRow()
+        if row >= 0:
+            self.docCloseRequested.emit(row)
+
+    def _menu(self, pos):
+        row = self.list.row(self.list.itemAt(pos))
+        if row < 0:
+            return
+        menu = QtWidgets.QMenu(self)
+        act = menu.addAction("Close image")
+        if menu.exec(self.list.mapToGlobal(pos)) == act:
+            self.docCloseRequested.emit(row)
+
+    def refresh(self, docs: list, current: int) -> None:
+        """`docs`: Document list; thumbnails are built lazily and cached."""
+        from .render import gray_qimage
+
+        self._updating = True
+        self.list.clear()
+        for doc in docs:
+            if doc.thumbnail is None:
+                pm = QtGui.QPixmap.fromImage(gray_qimage(doc.display_u8))
+                doc.thumbnail = pm.scaled(
+                    96, 96,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            label = doc.name + ("  ●" if doc.dirty else "")
+            n = len(doc.model.instances)
+            item = QtWidgets.QListWidgetItem(QtGui.QIcon(doc.thumbnail), label)
+            item.setToolTip(
+                f"{doc.name}\n{doc.model.shape[1]} x {doc.model.shape[0]} px, "
+                f"{n} instance(s)" + ("\nunsaved changes" if doc.dirty else "")
+            )
+            self.list.addItem(item)
+        if 0 <= current < self.list.count():
+            self.list.setCurrentRow(current)
+        self._updating = False
+
+
 class InstancePanel(QtWidgets.QWidget):
     """Table of instances: ID, colour swatch, visibility, area, delete."""
 
@@ -235,24 +348,26 @@ class ControlsPanel(QtWidgets.QWidget):
         super().__init__(parent)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(0)
 
-        def group(title: str) -> QtWidgets.QVBoxLayout:
-            box = QtWidgets.QGroupBox(title)
-            v = QtWidgets.QVBoxLayout(box)
-            v.setSpacing(2)
+        def group(title: str, expanded: bool = True) -> CollapsibleBox:
+            box = CollapsibleBox(title, expanded=expanded)
             lay.addWidget(box)
-            return v
+            return box
 
         g = group("Brush")
         self.brush_radius = _SliderRow("radius (px)", 0.5, 40.0, 4.0, "{:.1f}")
         g.addWidget(self.brush_radius)
         self.erase_active_only = QtWidgets.QCheckBox("Erase/cut only the selected instance(s)")
         g.addWidget(self.erase_active_only)
-        self.paint_into_selected = QtWidgets.QCheckBox("Paint adds to selected instance")
-        self.paint_into_selected.setToolTip(
-            "Off: every stroke creates a new instance.  On: strokes extend the selected instance."
+        self.auto_increment = QtWidgets.QCheckBox("Auto-increment instance after each stroke")
+        self.auto_increment.setChecked(True)
+        self.auto_increment.setToolTip(
+            "On: every stroke starts a fresh instance (default).\n"
+            "Off: strokes keep adding to the current (selected) instance — handy for\n"
+            "building one filament from several strokes; toggle back on when done."
         )
-        g.addWidget(self.paint_into_selected)
+        g.addWidget(self.auto_increment)
 
         g = group("Smart assists")
         self.auto_smooth = QtWidgets.QCheckBox("Auto-smooth strokes on placement")
@@ -311,6 +426,28 @@ class ControlsPanel(QtWidgets.QWidget):
         self.polarity.addItems(["auto", "bright", "dark"])
         pol_row.addWidget(self.polarity, 1)
         g.addLayout(pol_row)
+
+        g = group("Auto-segment stroke (Otsu)")
+        self.otsu_enabled = QtWidgets.QCheckBox("Snap strokes to the structure underneath")
+        self.otsu_enabled.setToolTip(
+            "Scribble roughly over a structure; an Otsu threshold computed from the\n"
+            "pixels UNDER the stroke keeps only the actual bright/dark structure\n"
+            "(never leaking outside the scribble). Replaces ribbon smoothing while on.\n"
+            "Great for blobs and precise filament footprints."
+        )
+        g.addWidget(self.otsu_enabled)
+        self.otsu_smooth = QtWidgets.QCheckBox("Smooth (morphological closing)")
+        self.otsu_smooth.setChecked(True)
+        g.addWidget(self.otsu_smooth)
+        self.otsu_kernel = _SliderRow("smooth radius (px)", 1.0, 15.0, 3.0, "{:.0f}", steps=14)
+        g.addWidget(self.otsu_kernel)
+        self.otsu_connectivity = QtWidgets.QCheckBox("Force connectivity (keep largest piece)")
+        self.otsu_connectivity.setChecked(True)
+        self.otsu_connectivity.setToolTip(
+            "Keep only the largest connected component of the thresholded stroke —\n"
+            "discards specks of neighbouring structures caught by the scribble."
+        )
+        g.addWidget(self.otsu_connectivity)
 
         g = group("View (display only)")
         self.overlay_opacity = _SliderRow("overlay opacity", 0.0, 1.0, 0.72)

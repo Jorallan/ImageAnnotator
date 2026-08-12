@@ -11,8 +11,10 @@ from . import io_formats as iof
 from . import processing as proc
 from .canvas import AnnotatorCanvas, Tool
 from .colors import id_color_u8
+from .document import Document
 from .model import AnnotationModel
-from .panels import BridgePanel, ControlsPanel, HistoryPanel, InstancePanel
+from .panels import BridgePanel, ControlsPanel, HistoryPanel, ImagesPanel, InstancePanel
+from .ribbon import RibbonBar
 from . import scoring
 from .scoring import ScorePanel
 from .stats import StatsPanel, build_density_rgba, compute_stats
@@ -50,33 +52,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle("Filament Annotator")
         self.resize(1500, 950)
 
-        # ---- state ----
-        self.image: np.ndarray | None = None  # float32 raw values
-        self.raw_image: np.ndarray | None = None  # original dtype, tracks crops
-        self._was_cropped = False
-        self.display_u8: np.ndarray | None = None
-        self.background: np.ndarray | None = None  # smooth baseline
-        self.auto_polarity: int = 1
-        self.snapper: proc.RidgeSnapper | None = None
-        self.model: AnnotationModel | None = None
-        self.renderer: OverlayRenderer | None = None
-        self.session: iof.SaveSession | None = None
+        # ---- state: everything per-image lives in Document; the properties
+        # below delegate to the active one so v1 logic runs unchanged ----
+        self.documents: list[Document] = []
+        self._doc: Document | None = None
+        self._doc_index: int = -1
 
-        self.selected: set[int] = set()
-        self.hidden: set[int] = set()
-        self.history: list[iof.HistoryEntry] = []
-        self._undo: list[tuple] = []
-        self._redo: list[tuple] = []
-        self._skel_cache: dict[int, np.ndarray | None] = {}
-        self._stats_cache: dict[int, tuple] = {}  # cid -> (length, width, angle)
-        self._score_cache: dict[int, tuple[float, dict]] = {}
-        self._noise: float = 1.0
-        self._consensus_pol: int | None = None  # scoring polarity from annotations
         self._suggestions: list[proc.BridgeSuggestion] = []
         self._bridge_items: list[QtWidgets.QGraphicsLineItem] = []
         self._last_click: tuple[float, float] | None = None
         self._click_cycle = 0
-        self._dirty = False
 
         # ---- widgets ----
         self.canvas = AnnotatorCanvas()
@@ -116,18 +101,77 @@ class MainWindow(QtWidgets.QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_stats)
         self.dock_stats.hide()  # opened on demand via the Stats button (T)
 
+        self.images_panel = ImagesPanel()
+        dock_i = QtWidgets.QDockWidget("Images")
+        dock_i.setWidget(self.images_panel)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock_i)
+        dock_i.setMaximumWidth(190)
+
         self._build_toolbar()
         self._wire_signals()
         self.statusBar().showMessage("Open an image (Ctrl+O) or a results folder (Ctrl+Shift+O) to start")
+
+    # ------------------------------------------------------------------
+    # active-document delegation (v1 attribute names -> Document fields)
+    # ------------------------------------------------------------------
+
+    def _mk(field, default):  # noqa: N805 — descriptor factory, not a method
+        def fget(self):
+            if self._doc is not None:
+                return getattr(self._doc, field)
+            return default() if isinstance(default, type) else default
+
+        def fset(self, value):
+            if self._doc is not None:
+                setattr(self._doc, field, value)
+
+        return property(fget, fset)
+
+    image = _mk("image", None)
+    raw_image = _mk("raw_image", None)
+    display_u8 = _mk("display_u8", None)
+    background = _mk("background", None)
+    auto_polarity = _mk("auto_polarity", 1)
+    snapper = _mk("snapper", None)
+    model = _mk("model", None)
+    renderer = _mk("renderer", None)
+    session = _mk("session", None)
+    history = _mk("history", list)
+    _undo = _mk("undo", list)
+    _redo = _mk("redo", list)
+    _skel_cache = _mk("skel_cache", dict)
+    _stats_cache = _mk("stats_cache", dict)
+    _score_cache = _mk("score_cache", dict)
+    _noise = _mk("noise", 1.0)
+    _consensus_pol = _mk("consensus_pol", None)
+    _was_cropped = _mk("was_cropped", False)
+    _dirty = _mk("dirty", False)
+
+    del _mk
+
+    @property
+    def selected(self) -> set:
+        return self._doc.selected if self._doc is not None else set()
+
+    @selected.setter
+    def selected(self, value: set):
+        if self._doc is not None:
+            self._doc.selected = set(value)
+
+    @property
+    def hidden(self) -> set:
+        return self._doc.hidden if self._doc is not None else set()
+
+    @hidden.setter
+    def hidden(self, value: set):
+        if self._doc is not None:
+            self._doc.hidden = set(value)
 
     # ------------------------------------------------------------------
     # UI assembly
     # ------------------------------------------------------------------
 
     def _build_toolbar(self):
-        tb = self.addToolBar("Tools")
-        tb.setMovable(False)
-
         def act(text, slot, shortcut=None, checkable=False, tip=None):
             a = QAction(text, self)
             if shortcut:
@@ -140,20 +184,23 @@ class MainWindow(QtWidgets.QMainWindow):
             a.setCheckable(checkable)
             if tip:
                 a.setToolTip(tip + (f"  [{shortcut_tip}]" if shortcut_tip else ""))
-            tb.addAction(a)
+            self.addAction(a)  # window-level, so shortcuts work from the ribbon
             return a
 
-        act("Open image", self.open_image_dialog, "Ctrl+O")
-        act("Open folder", self.open_folder_dialog, "Ctrl+Shift+O",
-            tip="Auto-discover labels/background in a results folder (correction mode)")
-        self.act_save = act("Save", self.save_all, "Ctrl+S")
-        tb.addSeparator()
+        act_open = act("Open image", self.open_image_dialog, "Ctrl+O")
+        act_folder = act("Open folder", self.open_folder_dialog, "Ctrl+Shift+O",
+                         tip="Auto-discover labels/background in a results folder (correction mode)")
+        self.act_save = act("Save", self.save_all, "Ctrl+S", tip="Save the current image's annotation")
+        act_save_all = act("Save all", self.save_all_documents, "Ctrl+Alt+S",
+                           tip="Save every open image with unsaved changes")
 
         self.tool_group = QtGui.QActionGroup(self) if hasattr(QtGui, "QActionGroup") else QtWidgets.QActionGroup(self)
         self.tool_actions: dict[Tool, QAction] = {}
         # the underlined letter is the (primary) plain-key shortcut
         for tool, label, key, keys in [
             (Tool.PAINT, "Paint", "P", ["P", "B"]),  # B kept for muscle memory
+            (Tool.LINE, "Line", "L", ["L"]),
+            (Tool.PATH, "Path", "A", ["A"]),
             (Tool.ERASE, "Erase", "E", ["E"]),
             (Tool.CUT, "Cut", "C", ["C"]),
             (Tool.SELECT, "Select", "S", ["S"]),
@@ -170,33 +217,71 @@ class MainWindow(QtWidgets.QMainWindow):
                 "filaments. Blobs skip ribbon smoothing and ridge snapping, and are saved "
                 "to separate _blobs files that old pipeline scripts never see.",
         )
-        act("Auto-crop", self.auto_crop_banner,
-            tip="Detect the SEM info banner / scale bar strip at the bottom and crop it off")
-        tb.addSeparator()
+        act_rasterize = act("Rasterize", self.canvas.finish_path,
+                            tip="Render the open Path as an instance at the measured width "
+                                "(same as Enter / double-click)")
+        act_autocrop = act("Auto-crop", self.auto_crop_banner,
+                           tip="Detect the SEM info banner / scale bar strip at the bottom and crop it off")
 
-        act("Undo", self.undo, "Ctrl+Z")
-        act("Redo", self.redo, "Ctrl+Y")
-        tb.addSeparator()
-        act(underline("Smooth", "M"), self.smooth_selected, "M",
-            tip="Skeletonise + spline-smooth the selected instance(s) and re-render as a clean ribbon")
-        act(underline("Join", "J"), self.join_selected, "J",
-            tip="Merge selected instances into the lowest ID")
-        act("Delete", self.delete_selected, "Del")
-        act(underline("Bridges", "G"), self.refresh_bridges, "G",
-            tip="Suggest gap bridges between nearby collinear endpoints")
-        act(underline("Stats", "T"), self.toggle_stats, "T",
-            tip="Open/close the statistics panel (counts, length/width/orientation "
-                "distributions, crossings, areal-density heatmap)")
-        tb.addSeparator()
-        act(underline("Fit", "F"), self.canvas.fit_view, "F")
-        act("1:1", self.canvas.zoom_reset, "1")
+        act_undo = act("Undo", self.undo, "Ctrl+Z")
+        act_redo = act("Redo", self.redo, "Ctrl+Y")
+        act_smooth = act(underline("Smooth", "M"), self.smooth_selected, "M",
+                         tip="Skeletonise + spline-smooth the selected instance(s) and re-render as a clean ribbon")
+        act_join = act(underline("Join", "J"), self.join_selected, "J",
+                       tip="Merge selected instances into the lowest ID")
+        act_delete = act("Delete", self.delete_selected, "Del")
+        act_class = act("Convert class", self.toggle_selected_class,
+                        tip="Toggle selected instance(s) between filament and blob")
+        act_bridges = act(underline("Bridges", "G"), self.refresh_bridges, "G",
+                          tip="Suggest gap bridges between nearby collinear endpoints")
+        act_stats = act(underline("Stats", "T"), self.toggle_stats, "T",
+                        tip="Open/close the statistics panel (counts, length/width/orientation "
+                            "distributions, crossings, areal-density heatmap)")
+        act_scores = act("Score all", self.refresh_scores,
+                         tip="Compute segmentation-quality scores for every instance (Scores tab)")
+        act_fit = act(underline("Fit", "F"), self.canvas.fit_view, "F")
+        act_11 = act("1:1", self.canvas.zoom_reset, "1")
+        self.act_overlay = act("Overlay", self._toggle_overlay, "H", checkable=True,
+                               tip="Show/hide the instance overlay")
+        self.act_overlay.setChecked(True)
+
+        # ---- ribbon assembly ----
+        self.ribbon = RibbonBar()
+        home = self.ribbon.add_ribbon_tab("Home")
+        self.ribbon.add_group(home, "File", [act_open, act_folder, self.act_save, act_save_all])
+        self.ribbon.add_group(home, "History", [act_undo, act_redo])
+        self.ribbon.add_group(home, "Image", [act_autocrop])
+        self.ribbon.finish_tab(home)
+
+        annotate = self.ribbon.add_ribbon_tab("Annotate")
+        self.ribbon.add_group(
+            annotate, "Tools", [self.tool_actions[t] for t in (
+                Tool.PAINT, Tool.LINE, Tool.PATH, Tool.ERASE, Tool.CUT, Tool.SELECT, Tool.CROP
+            )]
+        )
+        self.ribbon.add_group(annotate, "Mode", [self.act_blob_mode, act_rasterize])
+        self.ribbon.add_group(annotate, "Instance", [act_smooth, act_join, act_delete, act_class])
+        self.ribbon.add_group(annotate, "Assists", [act_bridges])
+        self.ribbon.finish_tab(annotate)
+
+        analyze = self.ribbon.add_ribbon_tab("Analyze")
+        self.ribbon.add_group(analyze, "Statistics", [act_stats])
+        self.ribbon.add_group(analyze, "Quality", [act_scores])
+        self.ribbon.finish_tab(analyze)
+
+        view = self.ribbon.add_ribbon_tab("View")
+        self.ribbon.add_group(view, "Zoom", [act_fit, act_11])
+        self.ribbon.add_group(view, "Layers", [self.act_overlay])
+        self.ribbon.finish_tab(view)
+
+        self.ribbon.setCurrentIndex(1)  # Annotate is the working tab
+        self.setMenuWidget(self.ribbon)
 
         # extra shortcuts without toolbar buttons
         QShortcut(QtGui.QKeySequence("Ctrl+Shift+Z"), self, activated=self.redo)
         QShortcut(QtGui.QKeySequence("["), self, activated=lambda: self.canvas.set_brush_radius(self.canvas.brush_radius / 1.2))
         QShortcut(QtGui.QKeySequence("]"), self, activated=lambda: self.canvas.set_brush_radius(self.canvas.brush_radius * 1.2))
         QShortcut(QtGui.QKeySequence("R"), self, activated=lambda: self.controls.ridge_snap.toggle())
-        QShortcut(QtGui.QKeySequence("H"), self, activated=self._toggle_overlay)
         QShortcut(QtGui.QKeySequence("Escape"), self, activated=self._clear_selection)
 
     def _wire_signals(self):
@@ -237,15 +322,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bridge_panel.acceptRequested.connect(self.accept_bridge)
         self.bridge_panel.hoveredChanged.connect(self._highlight_bridge)
 
+        self.images_panel.openRequested.connect(self.open_image_dialog)
+        self.images_panel.docSelected.connect(self.switch_document)
+        self.images_panel.docCloseRequested.connect(self.close_document)
+
     # ------------------------------------------------------------------
     # loading
     # ------------------------------------------------------------------
 
     def open_image_dialog(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Open SEM image", "", "Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)"
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self, "Open SEM image(s)", "", "Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)"
         )
-        if path:
+        for path in paths:
             self.open_image(Path(path))
 
     def open_folder_dialog(self):
@@ -254,6 +343,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.open_folder(Path(path))
 
     def open_image(self, path: Path):
+        path = Path(path)
+        for i, doc in enumerate(self.documents):  # already open -> just switch
+            if doc.source_path is not None and doc.source_path == path:
+                self.switch_document(i)
+                return
         try:
             raw = load_grayscale_raw(path)
             image = raw.astype(np.float32)
@@ -280,7 +374,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 if found.history_csv:
                     history = iof.load_history_csv(found.history_csv)
                 self.statusBar().showMessage(f"Resumed existing annotation: {note}")
-        self._init_document(image, raw, instances, session, history, blob_ids)
+        self._init_document(image, raw, instances, session, history, blob_ids,
+                            source_path=path)
 
     def open_folder(self, folder: Path):
         found = iof.discover_inputs(folder)
@@ -308,7 +403,8 @@ class MainWindow(QtWidgets.QMainWindow):
         base_stem = found.base_stem or folder.name
         session = iof.SaveSession.for_folder(folder, base_stem, found.background)
         history = iof.load_history_csv(found.history_csv) if found.history_csv else []
-        self._init_document(image, raw, instances, session, history, blob_ids)
+        self._init_document(image, raw, instances, session, history, blob_ids,
+                            source_path=found.background)
         self.statusBar().showMessage(f"Loaded {note} — saving to {session.out_dir}")
 
     def _load_annotation(self, found: iof.DiscoveredInputs, image_shape):
@@ -357,34 +453,23 @@ class MainWindow(QtWidgets.QMainWindow):
 
         return inst, blob_ids, (shape if shape is not None else image_shape), note
 
-    def _init_document(self, image, raw, instances, session, history, blob_ids=None):
-        self.image = image.astype(np.float32)
-        self.raw_image = raw
-        self._was_cropped = False
-        self.display_u8 = to_display_u8(self.image)
-        self.background = proc.estimate_background(self.image)
-        self.auto_polarity = proc.estimate_polarity(self.image, self.background)
-        self._noise = scoring.noise_scale(self.image, self.background)
-        self.snapper = proc.RidgeSnapper(self.image, self.background, self._polarity())
-        self.model = AnnotationModel(
-            shape=tuple(self.image.shape),
-            instances=dict(instances),
-            blob_ids=set(blob_ids or ()),
+    def _init_document(self, image, raw, instances, session, history, blob_ids=None,
+                       source_path: Path | None = None):
+        doc = Document.create(
+            image, raw, instances, session, history, blob_ids, source_path=source_path
         )
-        self.model.next_id = max(instances, default=0) + 1
-        self._consensus_pol = None
-        self.renderer = OverlayRenderer(self.model.shape)
-        self.session = session
-        self.history = list(history)
-        self.selected = set()
-        self.hidden = set()
-        self._undo.clear()
-        self._redo.clear()
-        self._skel_cache.clear()
-        self._stats_cache.clear()
-        self._score_cache.clear()
+        self.documents.append(doc)
+        self._set_active(len(self.documents) - 1, fit=True)
+
+    # ------------------------------------------------------------------
+    # multi-document handling (Images panel)
+    # ------------------------------------------------------------------
+
+    def _set_active(self, index: int, fit: bool = False):
+        self._doc = self.documents[index]
+        self._doc_index = index
+        self._last_click = None
         self._clear_bridges()
-        self._dirty = False
         self._refresh_background()
         self._refresh_overlay()
         self._refresh_panel()
@@ -393,8 +478,71 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_heatmap()
         if self.dock_stats.isVisible():
             self.refresh_stats()
-        self.canvas.fit_view()
-        self.setWindowTitle(f"Filament Annotator — {session.base_stem}  →  {session.out_dir.name}/")
+        if self.right_tabs.currentWidget() is self.score_panel:
+            self.refresh_scores()
+        if not fit and self._doc.view_transform is not None:
+            self.canvas.setTransform(self._doc.view_transform)
+        else:
+            self.canvas.fit_view()
+        ses = self._doc.session
+        self.setWindowTitle(
+            f"Filament Annotator — {ses.base_stem}  →  {ses.out_dir.name}/"
+        )
+        self.images_panel.refresh(self.documents, self._doc_index)
+
+    def switch_document(self, index: int):
+        if not (0 <= index < len(self.documents)) or index == self._doc_index:
+            return
+        if self._doc is not None:
+            self._doc.view_transform = self.canvas.transform()
+        self._set_active(index)
+
+    def close_document(self, index: int):
+        if not (0 <= index < len(self.documents)):
+            return
+        doc = self.documents[index]
+        if doc.dirty:
+            ret = QtWidgets.QMessageBox.question(
+                self,
+                "Unsaved changes",
+                f"'{doc.name}' has unsaved changes. Save before closing?",
+                QtWidgets.QMessageBox.StandardButton.Save
+                | QtWidgets.QMessageBox.StandardButton.Discard
+                | QtWidgets.QMessageBox.StandardButton.Cancel,
+            )
+            if ret == QtWidgets.QMessageBox.StandardButton.Cancel:
+                return
+            if ret == QtWidgets.QMessageBox.StandardButton.Save:
+                cur = self._doc_index
+                self.switch_document(index)
+                self.save_all()
+                self.switch_document(cur)
+        self.documents.pop(index)
+        if not self.documents:
+            self._doc = None
+            self._doc_index = -1
+            self.canvas.clear_content()
+            self.history_panel.set_entries([])
+            self._refresh_panel_empty()
+            self.images_panel.refresh([], -1)
+            self.setWindowTitle("Filament Annotator")
+            return
+        self._doc = None  # force reactivation
+        self._set_active(min(index, len(self.documents) - 1))
+
+    def _refresh_panel_empty(self):
+        self.instances_panel.refresh([], set(), set())
+        self.score_panel.set_scores([])
+        self.canvas.set_overlay(QtGui.QImage())
+
+    def save_all_documents(self):
+        cur = self._doc_index
+        for i, doc in enumerate(self.documents):
+            if doc.dirty:
+                self.switch_document(i)
+                self.save_all()
+        if cur >= 0:
+            self.switch_document(cur)
 
     # ------------------------------------------------------------------
     # settings helpers
@@ -476,7 +624,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _pending_color(self) -> QtGui.QColor:
         cid = None
-        if self.controls.paint_into_selected.isChecked() and len(self.selected) == 1:
+        if not self.controls.auto_increment.isChecked() and len(self.selected) == 1:
             cid = next(iter(self.selected))
         elif self.model is not None:
             cid = self.model.next_id
@@ -485,6 +633,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def set_tool(self, tool: Tool):
         self.canvas.set_tool(tool)
         self.tool_actions[tool].setChecked(True)
+        if tool == Tool.PATH:
+            self.statusBar().showMessage(
+                "Path: click to place vertices — Enter/double-click rasterizes at the "
+                "measured width, Backspace removes the last vertex, Esc cancels."
+            )
+        elif tool == Tool.LINE:
+            self.statusBar().showMessage("Line: drag from start to end; release to place.")
         if tool == Tool.CROP:
             self.statusBar().showMessage(
                 "Crop: drag a rectangle over the region to KEEP (Esc cancels). "
@@ -492,7 +647,7 @@ class MainWindow(QtWidgets.QMainWindow):
             )
 
     def _toggle_overlay(self):
-        self.canvas.set_overlay_visible(not self.canvas.overlay_item.isVisible())
+        self.canvas.set_overlay_visible(self.act_overlay.isChecked())
 
     def _clear_selection(self):
         self.selected = set()
@@ -544,6 +699,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self._stats_cache.pop(cid, None)
             self._score_cache.pop(cid, None)
         self._clear_bridges()
+        if not self._dirty:  # first change: show the dirty badge in Images
+            self._dirty = True
+            self.images_panel.refresh(self.documents, self._doc_index)
         self._dirty = True
         self._refresh_overlay()
         self._refresh_panel()
@@ -719,6 +877,9 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             if tool == Tool.PAINT:
                 self._finish_paint(points_rc)
+            elif tool in (Tool.LINE, Tool.PATH):
+                # vertices -> dense polyline so the full width/smooth pipeline applies
+                self._finish_paint(proc.densify_polyline(points_rc, spacing=2.0))
             elif tool == Tool.ERASE:
                 self._finish_erase(points_rc, split=False)
             elif tool == Tool.CUT:
@@ -730,7 +891,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _finish_paint(self, points: np.ndarray):
         radius = self.canvas.brush_radius
         target = None
-        if self.controls.paint_into_selected.isChecked() and len(self.selected) == 1:
+        # auto-increment OFF: keep building the current (selected) instance
+        if not self.controls.auto_increment.isChecked() and len(self.selected) == 1:
             target = next(iter(self.selected))
 
         # extending an instance keeps its class; new strokes follow blob mode
@@ -741,7 +903,25 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
         note = ""
-        if blob:  # blobs are areas — no centerline smoothing
+        if self.controls.otsu_enabled.isChecked():
+            # Auto-segment: snap the scribble onto the structure underneath
+            raw_flat = proc.stroke_to_flat(points, radius, self.model.shape)
+            flat = proc.otsu_segment_stroke(
+                self.display_u8,
+                raw_flat,
+                polarity=self._scoring_polarity(),
+                smooth=self.controls.otsu_smooth.isChecked(),
+                kernel_size=int(round(self.controls.otsu_kernel.value())),
+                force_connectivity=self.controls.otsu_connectivity.isChecked(),
+            )
+            if flat.size == 0:
+                flat = raw_flat
+                note = "otsu=empty"
+            else:
+                note = "otsu=1"
+            if blob:
+                note += ";class=blob"
+        elif blob:  # blobs are areas — no centerline smoothing
             flat = proc.stroke_to_flat(points, radius, self.model.shape)
             note = "class=blob"
         elif self.controls.auto_smooth.isChecked() and len(points) >= 4:
@@ -1154,25 +1334,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _apply_crop(self, r0: int, r1: int, c0: int, c1: int):
         before_px = sum(self.model.area(i) for i in self.model.ids())
-        self.model = self.model.cropped(r0, r1, c0, c1)
+        self._doc.apply_crop(r0, r1, c0, c1)  # clears undo/caches; new renderer
         after_px = sum(self.model.area(i) for i in self.model.ids())
-
-        self.raw_image = np.ascontiguousarray(self.raw_image[r0:r1, c0:c1])
-        self.image = self.raw_image.astype(np.float32)
-        self._was_cropped = True
-        self.display_u8 = to_display_u8(self.image)
-        self.background = proc.estimate_background(self.image)
-        self.auto_polarity = proc.estimate_polarity(self.image, self.background)
-        self._noise = scoring.noise_scale(self.image, self.background)
-        self.snapper = proc.RidgeSnapper(self.image, self.background, self._polarity())
-        self.renderer = OverlayRenderer(self.model.shape)
-
-        # snapshots from the old frame are unusable after a shape change
-        self._undo.clear()
-        self._redo.clear()
-        self._skel_cache.clear()
-        self._stats_cache.clear()
-        self._score_cache.clear()
         self._sanitise_viewstate()
         self._log(
             "crop", (), None, before_px - after_px,
@@ -1187,6 +1350,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.dock_stats.isVisible():
             self.refresh_stats()
         self.canvas.fit_view()
+        self.images_panel.refresh(self.documents, self._doc_index)
         self.set_tool(Tool.SELECT)
         self.statusBar().showMessage(
             f"Cropped to {r1 - r0} x {c1 - c0}px"
@@ -1327,6 +1491,7 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 iof.copy_original_into_session(ses)
             self._dirty = False
+            self.images_panel.refresh(self.documents, self._doc_index)
             msg = f"Saved {len(fil)} filament(s)"
             if blobs:
                 msg += f" + {len(blobs)} blob(s)"
@@ -1359,17 +1524,19 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.warning(self, "Filament Annotator", msg)
 
     def closeEvent(self, ev):
-        if self._dirty:
+        dirty = [d for d in self.documents if d.dirty]
+        if dirty:
+            names = ", ".join(d.name for d in dirty[:4]) + ("…" if len(dirty) > 4 else "")
             ret = QtWidgets.QMessageBox.question(
                 self,
                 "Unsaved changes",
-                "Save annotation before closing?",
+                f"{len(dirty)} image(s) have unsaved changes ({names}).\nSave before closing?",
                 QtWidgets.QMessageBox.StandardButton.Save
                 | QtWidgets.QMessageBox.StandardButton.Discard
                 | QtWidgets.QMessageBox.StandardButton.Cancel,
             )
             if ret == QtWidgets.QMessageBox.StandardButton.Save:
-                self.save_all()
+                self.save_all_documents()
             elif ret == QtWidgets.QMessageBox.StandardButton.Cancel:
                 ev.ignore()
                 return

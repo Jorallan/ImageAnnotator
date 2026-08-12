@@ -457,6 +457,88 @@ def width_from_area(area_px: int, centerline_rc: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------------------
+# Otsu auto-segment under a stroke ("Auto" post-process)
+# ---------------------------------------------------------------------------
+
+
+def otsu_level(values_u8: np.ndarray) -> int:
+    """Otsu threshold of uint8 samples: maximize between-class variance."""
+    hist = np.bincount(values_u8.ravel(), minlength=256).astype(np.float64)
+    total = hist.sum()
+    if total <= 0:
+        return 127
+    w0 = np.cumsum(hist)
+    w1 = total - w0
+    mu = np.cumsum(hist * np.arange(256))
+    mu_t = mu[-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mu0 = mu / w0
+        mu1 = (mu_t - mu) / w1
+        var_between = w0 * w1 * (mu0 - mu1) ** 2
+    var_between[~np.isfinite(var_between)] = -1.0
+    return int(np.argmax(var_between))
+
+
+def otsu_segment_stroke(
+    gray_u8: np.ndarray,
+    stroke_flat: np.ndarray,
+    polarity: int = 1,
+    smooth: bool = True,
+    kernel_size: int = 3,
+    force_connectivity: bool = True,
+) -> np.ndarray:
+    """Snap a rough scribble onto the actual structure underneath it.
+
+    The Otsu threshold is computed ONLY from pixels under the stroke, applied
+    within the stroke's bbox, then intersected with the stroke — so the result
+    never leaks outside what was scribbled. Optional closing ("smooth") and
+    keep-largest-component ("force connectivity") follow.
+
+    `polarity`: +1 = keep pixels brighter than the level, -1 = darker.
+    Returns sorted flat indices (may be empty if nothing passes)."""
+    H, W = gray_u8.shape
+    stroke_flat = np.asarray(stroke_flat, dtype=np.int64)
+    if stroke_flat.size == 0:
+        return stroke_flat
+    rows = stroke_flat // W
+    cols = stroke_flat % W
+    pad = max(int(kernel_size) + 1, 2)
+    r0 = max(int(rows.min()) - pad, 0)
+    r1 = min(int(rows.max()) + 1 + pad, H)
+    c0 = max(int(cols.min()) - pad, 0)
+    c1 = min(int(cols.max()) + 1 + pad, W)
+
+    crop = gray_u8[r0:r1, c0:c1]
+    if polarity < 0:
+        crop = 255 - crop
+    mask = np.zeros(crop.shape, dtype=bool)
+    mask[rows - r0, cols - c0] = True
+
+    level = otsu_level(crop[mask])
+    seg = (crop > level) & mask
+
+    if smooth and seg.any():  # closing: bridge small gaps, round the boundary
+        from skimage.morphology import disk
+
+        st = disk(max(int(kernel_size), 1))
+        seg = ndi.binary_erosion(ndi.binary_dilation(seg, structure=st), structure=st)
+    if force_connectivity and seg.any():
+        lab, n = ndi.label(seg, structure=_STRUCT8_OTSU)
+        if n > 1:
+            sizes = np.bincount(lab.ravel())
+            sizes[0] = 0
+            seg = lab == int(np.argmax(sizes))
+
+    rr, cc = np.nonzero(seg)
+    if rr.size == 0:
+        return np.empty(0, dtype=np.int64)
+    return np.sort((rr + r0).astype(np.int64) * W + (cc + c0))
+
+
+_STRUCT8_OTSU = np.ones((3, 3), dtype=bool)
+
+
+# ---------------------------------------------------------------------------
 # blob cleanup (area instances: smooth boundary + fill holes, no skeleton)
 # ---------------------------------------------------------------------------
 
