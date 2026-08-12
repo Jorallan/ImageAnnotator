@@ -252,6 +252,43 @@ def test_recenter_path_moves_onto_ridge():
     assert proc.recenter_path(off_ridge, prof2) is None
 
 
+def test_center_offsets_stable_on_flat_crest():
+    """Snaky-centerline regression: on a wide blurry fibre the crest is nearly
+    flat, so the argmax wanders — the extent-midpoint centre must not."""
+    rng = np.random.default_rng(7)
+    H, W = 200, 400
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float64)
+    prof_shape = np.exp(-((yy - 100.0) ** 2) / (2 * 6.0**2))
+    img = np.clip(prof_shape / 0.85, 0, 1)  # clipped top -> flat crest
+    img = (img + rng.normal(0, 0.01, (H, W))).astype(np.float32)
+    bg = np.zeros_like(img)
+    xs = np.linspace(10, 390, 150)
+    center = np.stack([np.full_like(xs, 100.0), xs], axis=1)
+    prof = proc.measure_widths_fwhm(img, bg, center, polarity=1, profile_halfwidth=26.0)
+    good = prof.offset[np.isfinite(prof.offset)]
+    assert good.size > 50
+    assert np.std(good) < 0.5  # extent-midpoint: no crest-wander
+    assert abs(np.median(good)) < 0.5
+
+
+def test_center_offset_not_dragged_by_fusion():
+    """The quarter-width clamp: a one-sided crossing fusion must not drag the
+    centre toward the neighbour."""
+    sigma = 3.0
+    img = synth_filament(shape=(200, 300), sigma=sigma, amp=1.0, slope=0.0)
+    yy, xx = np.mgrid[0:200, 0:300].astype(np.float64)
+    img += (np.exp(-((yy - 108.0) ** 2) / (2 * sigma**2)) * (xx > 120)).astype(np.float32)
+    bg = np.zeros_like(img)
+    xs = np.linspace(150, 290, 60)  # entirely inside the fused stretch
+    center = np.stack([np.full_like(xs, 100.0), xs], axis=1)
+    prof = proc.measure_widths_fwhm(img, bg, center, polarity=1)
+    good = prof.offset[np.isfinite(prof.offset)]
+    assert good.size > 20
+    # centre stays within the quarter-width cap of the true fibre (row 100)
+    # instead of being dragged ~half the gap toward the fused neighbour
+    assert np.abs(np.median(good)) <= 2.0
+
+
 def test_recenter_declines_on_inconsistent_crests():
     """S-wobble regression: profiles locking onto DIFFERENT neighbouring
     fibres (zigzag offsets) must abort recentering, not bend the centerline."""

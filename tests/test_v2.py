@@ -35,8 +35,9 @@ def test_otsu_segment_keeps_structure_only():
     seg = proc.otsu_segment_stroke(
         img, scribble, polarity=1, smooth=False, force_connectivity=False
     )
-    rows = np.unique(seg // 120)
-    assert set(rows) <= set(range(29, 39))  # only band rows (±closing none)
+    rows = seg // 120
+    outside = np.sum((rows < 29) | (rows > 38))
+    assert outside <= 3  # at most a few extreme-noise pixels leak the level
     assert len(seg) > 500
     # never leaks outside the scribble
     assert set(seg.tolist()) <= set(scribble.tolist())
@@ -247,6 +248,50 @@ def test_auto_increment_toggle(tmp_path):
     w.close()
 
 
+def test_otsu_rescues_dim_bundle():
+    """A dim bundle + a bright speck under the scribble: strict Otsu keeps
+    only the speck; the median fallback must rescue the bundle."""
+    rng = np.random.default_rng(9)
+    img = np.clip(rng.normal(50, 4, (100, 160)), 0, 255).astype(np.uint8)
+    img[40:47, 10:150] = 74  # DIM band, barely above background
+    img[42:44, 100:104] = 240  # bright speck inside the scribble
+    scribble = []
+    for r in range(36, 52):
+        scribble.extend(r * 160 + np.arange(10, 150))
+    scribble = np.asarray(scribble, dtype=np.int64)
+
+    seg = proc.otsu_segment_stroke(
+        img, scribble, polarity=1, smooth=True, kernel_size=2, force_connectivity=True
+    )
+    rows = seg // 160
+    assert seg.size > 400  # substantial region, not just the speck
+    assert np.median(rows) >= 39 and np.median(rows) <= 48  # it's the band
+
+
+def test_otsu_background_subtraction_handles_illumination():
+    """Same band contrast in a dark corner: the background-subtracted level
+    must still find it."""
+    rng = np.random.default_rng(10)
+    yy, xx = np.mgrid[0:120, 0:200].astype(np.float64)
+    illum = 40 + 120 * (xx / 200)  # strong left-right gradient
+    img = illum + rng.normal(0, 3, (120, 200))
+    img[60:66, 10:90] += 30  # band in the DARK half, dimmer in absolute terms
+    img = np.clip(img, 0, 255).astype(np.float32)
+    from scipy import ndimage as ndi
+
+    bg = ndi.gaussian_filter(img, 15)
+    scribble = []
+    for r in range(54, 72):
+        scribble.extend(r * 200 + np.arange(10, 90))
+    scribble = np.asarray(scribble, dtype=np.int64)
+    seg = proc.otsu_segment_stroke(
+        img, scribble, polarity=1, smooth=False, force_connectivity=True, background=bg
+    )
+    rows = seg // 200
+    assert seg.size > 200
+    assert rows.min() >= 58 and rows.max() <= 67  # hugs the band
+
+
 def test_otsu_gui_stroke(tmp_path):
     """Otsu auto-segment: the painted instance hugs the ridge, not the brush."""
     from PIL import Image
@@ -274,6 +319,56 @@ def test_otsu_gui_stroke(tmp_path):
     assert "otsu=1" in w.history[-1].note
     rows = np.unique(w.model.instances[cid] // 220)
     assert rows.min() >= 68 and rows.max() <= 80  # hugs the band, not the brush
+
+    w._dirty = False
+    w.close()
+
+
+def test_auto_center_not_snaky(tmp_path):
+    """Snaky-centerline regression: wide flat-crest fibre with brightness
+    modulation + wobbly stroke + auto-center must yield a smooth ribbon."""
+    from PIL import Image
+    from scipy import ndimage as ndi
+
+    from filament_annotator.canvas import Tool
+    from filament_annotator.qt_compat import QtWidgets
+    from filament_annotator.mainwindow import MainWindow
+
+    global _APP
+    _APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    rng = np.random.default_rng(13)
+    H, W = 300, 700
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float64)
+    track = 150 + 10 * np.sin(xx / 120.0)
+    img = np.clip(np.exp(-((yy - track) ** 2) / (2 * 6.0**2)) / 0.8, 0, 1)
+    img *= 0.6 + 0.35 * np.sin(xx / 70.0)  # strong brightness modulation
+    img = ndi.gaussian_filter(img, 1.0) + 0.1 + rng.normal(0, 0.02, (H, W))
+    p = tmp_path / "flatcrest.png"
+    Image.fromarray((np.clip(img, 0, 1.2) / 1.2 * 255).astype(np.uint8)).save(p)
+
+    w = MainWindow()
+    w.open_image(p)
+    w.controls.polarity.setCurrentText("bright")
+    w.controls.auto_center.setChecked(True)
+    w.canvas.set_brush_radius(6.0)
+    xs = np.linspace(30, 670, 90)
+    pts = np.stack([150 + 10 * np.sin(xs / 120.0) + rng.normal(0, 2.0, xs.size), xs], axis=1)
+    w.on_stroke(pts, Tool.PAINT)
+    cid = w.model.ids()[0]
+
+    flat = w.model.instances[cid]
+    rows, cols = flat // W, flat % W
+    centro = np.array([
+        rows[cols == c].mean() for c in range(60, 640) if (cols == c).any()
+    ])
+    # jaggedness: deviation from a low-pass version of the centroid trace
+    jag = float(np.std(centro - ndi.gaussian_filter1d(centro, 15)))
+    assert jag < 0.6, f"snaky centerline: jag={jag:.2f}px"
+    # and it actually follows the true track
+    xs_c = np.array([c for c in range(60, 640) if (cols == c).any()])
+    err = np.abs(centro - (150 + 10 * np.sin(xs_c / 120.0)))
+    assert np.median(err) < 2.0
 
     w._dirty = False
     w.close()

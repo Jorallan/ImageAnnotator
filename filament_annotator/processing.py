@@ -331,7 +331,7 @@ def measure_widths_fwhm(
         peaks[j] = prom  # recorded even when insignificant (scoring uses this)
         if prom < threshold:  # no significant ridge here
             continue
-        offs_found[j] = offsets[pk]  # where the crest actually is
+        offs_found[j] = offsets[pk]  # fallback: peak position (may wander on flat crests)
 
         # half-max levels referenced per-side to the local minimum
         half_l = lmin + (peak - lmin) / 2.0
@@ -355,7 +355,15 @@ def measure_widths_fwhm(
             # profile — those spikes only ever ADD width, so the plain span
             # systematically over-estimates on dense mats.
             off_pk = float(offsets[pk])
-            widths[j] = 2.0 * min(off_pk - left, right - off_pk)
+            w = 2.0 * min(off_pk - left, right - off_pk)
+            widths[j] = w
+            # centre = midpoint of the half-max crossings (the structure's
+            # EXTENT — sub-pixel, stable on flat blurry crests where the
+            # brightest-pixel argmax wanders and makes centerlines snaky),
+            # but allowed to move the peak by at most a quarter-width so a
+            # one-sided crossing fusion cannot drag it sideways
+            mid = 0.5 * (left + right)
+            offs_found[j] = off_pk + float(np.clip(mid - off_pk, -w / 4.0, w / 4.0))
 
     return WidthProfile(arclens, widths, "fwhm", peaks, offs_found)
 
@@ -485,6 +493,16 @@ def otsu_level(values_u8: np.ndarray) -> int:
     return int(np.argmax(var_between))
 
 
+def _otsu_level_float(values: np.ndarray) -> float:
+    """Otsu threshold for float samples (256 bins over the sample range)."""
+    values = np.asarray(values, dtype=np.float64)
+    lo, hi = float(values.min()), float(values.max())
+    if hi <= lo:
+        return lo
+    scaled = np.clip((values - lo) / (hi - lo) * 255.0, 0, 255).astype(np.uint8)
+    return lo + otsu_level(scaled) / 255.0 * (hi - lo)
+
+
 def otsu_segment_stroke(
     gray_u8: np.ndarray,
     stroke_flat: np.ndarray,
@@ -492,6 +510,8 @@ def otsu_segment_stroke(
     smooth: bool = True,
     kernel_size: int = 3,
     force_connectivity: bool = True,
+    background: np.ndarray | None = None,
+    min_fraction: float = 0.06,
 ) -> np.ndarray:
     """Snap a rough scribble onto the actual structure underneath it.
 
@@ -499,6 +519,14 @@ def otsu_segment_stroke(
     within the stroke's bbox, then intersected with the stroke — so the result
     never leaks outside what was scribbled. Optional closing ("smooth") and
     keep-largest-component ("force connectivity") follow.
+
+    Robustness for dim bundles:
+      - when `background` (smooth baseline) is given, the threshold works on
+        the background-subtracted residual, so uneven illumination cannot
+        starve a dim-but-locally-elevated bundle;
+      - if fewer than `min_fraction` of the scribbled pixels pass (e.g. a
+        bright speck stole the Otsu level), the threshold relaxes to the
+        scribble's median — keep the brighter half of what was scribbled.
 
     `polarity`: +1 = keep pixels brighter than the level, -1 = darker.
     Returns sorted flat indices (may be empty if nothing passes)."""
@@ -514,14 +542,20 @@ def otsu_segment_stroke(
     c0 = max(int(cols.min()) - pad, 0)
     c1 = min(int(cols.max()) + 1 + pad, W)
 
-    crop = gray_u8[r0:r1, c0:c1]
+    crop = gray_u8[r0:r1, c0:c1].astype(np.float32)
+    if background is not None:
+        crop = crop - background[r0:r1, c0:c1].astype(np.float32)
     if polarity < 0:
-        crop = 255 - crop
+        crop = -crop
     mask = np.zeros(crop.shape, dtype=bool)
     mask[rows - r0, cols - c0] = True
 
-    level = otsu_level(crop[mask])
+    vals = crop[mask]
+    level = _otsu_level_float(vals)
     seg = (crop > level) & mask
+    if seg.sum() < min_fraction * mask.sum():
+        # bright outlier stole the level (dim bundle): median split instead
+        seg = (crop > float(np.median(vals))) & mask
 
     if smooth and seg.any():  # closing: bridge small gaps, round the boundary
         from skimage.morphology import disk

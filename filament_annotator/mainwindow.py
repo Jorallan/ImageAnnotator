@@ -812,7 +812,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 max_shift = float(np.clip(0.75 * fallback_w, 3.0, 8.0))
                 recentered = proc.recenter_path(smoothed, prof, max_shift=max_shift)
                 if recentered is not None:
-                    smoothed = recentered
+                    # re-fit the spline AFTER recentering, so any residual
+                    # wiggle in the measured offsets can never survive into
+                    # the final centerline (the "snaky centerline" fix)
+                    smoothed = proc.smooth_path(
+                        recentered, strength=self.controls.smooth_strength.value()
+                    )
         dense = proc.densify_polyline(smoothed, spacing=0.75)
 
         if prof is not None:
@@ -914,12 +919,13 @@ class MainWindow(QtWidgets.QMainWindow):
             # Auto-segment: snap the scribble onto the structure underneath
             raw_flat = proc.stroke_to_flat(points, radius, self.model.shape)
             flat = proc.otsu_segment_stroke(
-                self.display_u8,
+                self.image,
                 raw_flat,
                 polarity=self._scoring_polarity(),
                 smooth=self.controls.otsu_smooth.isChecked(),
                 kernel_size=int(round(self.controls.otsu_kernel.value())),
                 force_connectivity=self.controls.otsu_connectivity.isChecked(),
+                background=self.background,  # illumination-independent level
             )
             if flat.size == 0:
                 flat = raw_flat
