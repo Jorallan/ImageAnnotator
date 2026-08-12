@@ -283,8 +283,47 @@ def test_ribbon_structure(tmp_path):
     w, _paths = _mkwin(tmp_path, n=1)
     tabs = [w.ribbon.tabText(i) for i in range(w.ribbon.count())]
     assert tabs == ["Home", "Annotate", "Analyze", "View"]
+    assert w.windowTitle() == "PLECTA Annotator Demo"
     from filament_annotator.canvas import Tool
 
     for t in (Tool.LINE, Tool.PATH):
         assert t in w.tool_actions
+    w.close()
+
+
+def test_controls_knob_interactions(tmp_path):
+    """Conflicting knobs grey out: Otsu bypasses stroke smoothing/snapping."""
+    w, paths = _mkwin(tmp_path, n=1)
+    w.open_image(paths[0])
+    c = w.controls
+
+    # defaults: otsu off -> its sub-options disabled, assists enabled
+    assert not c.otsu_smooth.isEnabled() and not c.otsu_connectivity.isEnabled()
+    assert c.auto_smooth.isEnabled() and c.ridge_snap.isEnabled()
+
+    c.ridge_snap.setChecked(True)
+    assert c.snap_strength.isEnabled()
+    assert w.canvas.snap_fn is not None
+
+    c.otsu_enabled.setChecked(True)
+    assert c.otsu_smooth.isEnabled() and c.otsu_connectivity.isEnabled()
+    assert c.otsu_kernel.isEnabled()  # smooth is on by default
+    assert not c.auto_smooth.isEnabled()  # bypassed while otsu is on
+    assert not c.ridge_snap.isEnabled()
+    assert not c.snap_strength.isEnabled()
+    assert w.canvas.snap_fn is None  # snapping really off, not just greyed
+    c.otsu_smooth.setChecked(False)
+    assert not c.otsu_kernel.isEnabled()
+
+    c.otsu_enabled.setChecked(False)
+    assert c.auto_smooth.isEnabled() and c.ridge_snap.isEnabled()
+    assert w.canvas.snap_fn is not None  # ridge_snap still checked
+
+    # width-method dependencies unchanged
+    c.width_method.setCurrentIndex(2)  # painted
+    assert not c.width_smooth.isEnabled() and not c.auto_center.isEnabled()
+    c.width_method.setCurrentIndex(0)
+    assert c.width_smooth.isEnabled() and c.auto_center.isEnabled()
+
+    w._dirty = False
     w.close()

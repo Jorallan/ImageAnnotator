@@ -47,9 +47,11 @@ def underline(label: str, letter: str) -> str:
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    APP_NAME = "PLECTA Annotator Demo"
+
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Filament Annotator")
+        self.setWindowTitle(self.APP_NAME)
         self.resize(1500, 950)
 
         # ---- state: everything per-image lives in Document; the properties
@@ -247,6 +249,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # ---- ribbon assembly ----
         self.ribbon = RibbonBar()
+        wordmark = QtWidgets.QLabel(f"  {self.APP_NAME}  ")
+        wordmark.setStyleSheet("font-weight: 600; color: palette(mid);")
+        self.ribbon.setCornerWidget(wordmark, Qt.Corner.TopRightCorner)
         home = self.ribbon.add_ribbon_tab("Home")
         self.ribbon.add_group(home, "File", [act_open, act_folder, self.act_save, act_save_all])
         self.ribbon.add_group(home, "History", [act_undo, act_redo])
@@ -298,6 +303,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for w in (c.brightness, c.contrast, c.gamma):
             w.valueChanged.connect(lambda _v: self._refresh_background())
         c.ridge_snap.toggled.connect(lambda _on: self._update_snap_fn())
+        c.otsu_enabled.toggled.connect(lambda _on: self._update_snap_fn())
         c.snap_strength.valueChanged.connect(lambda _v: self._update_snap_fn())
         c.polarity.currentTextChanged.connect(lambda _t: self._on_polarity_changed())
         c.show_blobs.toggled.connect(lambda _on: self._refresh_overlay())
@@ -486,7 +492,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.canvas.fit_view()
         ses = self._doc.session
         self.setWindowTitle(
-            f"Filament Annotator — {ses.base_stem}  →  {ses.out_dir.name}/"
+            f"{self.APP_NAME} — {ses.base_stem}  →  {ses.out_dir.name}/"
         )
         self.images_panel.refresh(self.documents, self._doc_index)
 
@@ -525,7 +531,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.history_panel.set_entries([])
             self._refresh_panel_empty()
             self.images_panel.refresh([], -1)
-            self.setWindowTitle("Filament Annotator")
+            self.setWindowTitle(self.APP_NAME)
             return
         self._doc = None  # force reactivation
         self._set_active(min(index, len(self.documents) - 1))
@@ -609,6 +615,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.controls.ridge_snap.isChecked()
             and self.snapper is not None
             and not self.act_blob_mode.isChecked()  # snapping is a filament assist
+            and not self.controls.otsu_enabled.isChecked()  # Otsu defines the shape
         ):
             self.canvas.snap_fn = lambda p, d: self.snapper.snap(
                 p,
@@ -1521,7 +1528,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
 
     def _error(self, msg: str):
-        QtWidgets.QMessageBox.warning(self, "Filament Annotator", msg)
+        QtWidgets.QMessageBox.warning(self, self.APP_NAME, msg)
 
     def closeEvent(self, ev):
         dirty = [d for d in self.documents if d.dirty]

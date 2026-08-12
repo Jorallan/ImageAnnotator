@@ -13,7 +13,8 @@ def main(argv: list[str] | None = None) -> int:
     if not QT6:  # crisp UI on high-DPI displays under Qt5
         QtWidgets.QApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_EnableHighDpiScaling, True)
     app = QtWidgets.QApplication(argv)
-    app.setApplicationName("Filament Annotator")
+    app.setApplicationName("PLECTA Annotator Demo")
+    app.setApplicationDisplayName("PLECTA Annotator Demo")
 
     from .mainwindow import MainWindow
 

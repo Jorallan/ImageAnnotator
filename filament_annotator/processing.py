@@ -349,7 +349,13 @@ def measure_widths_fwhm(
                 right = offsets[k] + frac * profile_step
                 break
         if left is not None and right is not None and right > left:
-            widths[j] = right - left
+            # width = 2x the NEARER half-width from the peak: identical to
+            # (right - left) on a symmetric profile, but immune to the
+            # one-sided widening where a crossing filament fuses into the
+            # profile — those spikes only ever ADD width, so the plain span
+            # systematically over-estimates on dense mats.
+            off_pk = float(offsets[pk])
+            widths[j] = 2.0 * min(off_pk - left, right - off_pk)
 
     return WidthProfile(arclens, widths, "fwhm", peaks, offs_found)
 

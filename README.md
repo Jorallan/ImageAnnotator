@@ -1,4 +1,4 @@
-# Filament Annotator (v2)
+# PLECTA Annotator Demo
 
 Interactive instance-segmentation tool for greyscale SEM images of thin, curved,
 crossing filaments. **v2** adds a ribbon UI (Home / Annotate / Analyze / View), a
@@ -141,7 +141,10 @@ Scores tab, centres) the instance on the canvas.
   = full width at half max, referenced to the **local profile minima** on each
   side of the peak (immune to the elevated background of dense mats, which
   would otherwise bias widths narrow), with the profile window auto-scaled to
-  the painted width so wide fibres are measured correctly.
+  the painted width so wide fibres are measured correctly. The reported width
+  is **2x the nearer half-width from the peak** — identical on a symmetric
+  profile, but immune to the one-sided widening where a crossing filament
+  fuses into the profile (which would otherwise bias widths slightly wide).
   - *dynamic (FWHM profile)* — default: each instance gets a locally varying
     width (per-sample FWHM, despiked, interpolated across crossings, smoothed
     along the length), so ribbons taper like the real filament; the *width
@@ -203,7 +206,13 @@ fill, then `M` to clean up (blob "smoothing" is morphological: closes gaps,
 fills holes, smooths the boundary — no skeletonisation). Blobs share the same
 ID counter as filaments (so IDs are globally unique) and show up in the
 instance panel with class `blob`; *Show filament instances* / *Show blob
-instances* checkboxes in the View group let you display either class alone. Erase, cut, select, undo and crop treat blobs
+instances* checkboxes in the Display group let you display either class alone.
+
+The Controls dock greys out any knob that currently has no effect (e.g. while
+Auto-segment is on, stroke smoothing and ridge snapping are bypassed and shown
+disabled; the Otsu sub-options enable only with Auto-segment; snap strength
+only with snapping; width smoothing only with dynamic width), so conflicting
+combinations cannot be dialled in. Erase, cut, select, undo and crop treat blobs
 like any instance, but blob↔filament joins are refused, ridge snapping and
 gap bridges don't apply to blobs, and the width readout shows area /
 equivalent diameter instead of FWHM width.

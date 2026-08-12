@@ -282,6 +282,26 @@ def test_recenter_declines_on_inconsistent_crests():
     assert np.abs(fixed[10:-10, 0] - 104.0).max() < 0.5
 
 
+def test_fwhm_immune_to_one_sided_crossing_fusion():
+    """A crossing widens the profile on ONE side only; the min-side estimator
+    must keep reporting the true width (the plain span over-estimates)."""
+    sigma = 3.0
+    img = synth_filament(shape=(200, 300), sigma=sigma, amp=1.0, slope=0.0)
+    # neighbouring parallel fibre fused close on one side over part of the run
+    yy, xx = np.mgrid[0:200, 0:300].astype(np.float64)
+    img += (np.exp(-((yy - 108.0) ** 2) / (2 * sigma**2)) * (xx > 120)).astype(np.float32)
+    bg = np.zeros_like(img)
+    xs = np.linspace(10, 290, 100)
+    center = np.stack([np.full_like(xs, 100.0), xs], axis=1)
+    prof = proc.measure_widths_fwhm(img, bg, center, polarity=1)
+    good = prof.width[np.isfinite(prof.width)]
+    expected = 2.3548 * sigma
+    assert abs(np.median(good) - expected) < 0.7
+    # even the tail where the neighbour fuses stays near the true width
+    late = prof.width[np.isfinite(prof.width) & (prof.arclength > 150)]
+    assert late.size and np.median(late) < expected * 1.25
+
+
 def test_dynamic_radii_uniformity_blend():
     H, W = 200, 400
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float64)

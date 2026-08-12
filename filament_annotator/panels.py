@@ -21,7 +21,9 @@ class CollapsibleBox(QtWidgets.QWidget):
         self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
         self.toggle.setStyleSheet(
-            "QToolButton { border: none; font-weight: bold; padding: 3px; }"
+            "QToolButton { border: none; font-weight: 600; padding: 4px 6px;"
+            " background: palette(alternate-base); border-radius: 3px; }"
+            "QToolButton:hover { background: palette(midlight); }"
         )
         self.toggle.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed
@@ -344,6 +346,22 @@ class _SliderRow(QtWidgets.QWidget):
 class ControlsPanel(QtWidgets.QWidget):
     """Brush / assist / view settings. MainWindow connects to the widgets."""
 
+    @staticmethod
+    def _hint(text: str) -> QtWidgets.QLabel:
+        lbl = QtWidgets.QLabel(text)
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("color: palette(mid); font-style: italic; font-size: 10px;")
+        return lbl
+
+    @staticmethod
+    def _combo_row(label: str, combo: QtWidgets.QComboBox) -> QtWidgets.QHBoxLayout:
+        row = QtWidgets.QHBoxLayout()
+        name = QtWidgets.QLabel(label)
+        name.setMinimumWidth(110)
+        row.addWidget(name)
+        row.addWidget(combo, 1)
+        return row
+
     def __init__(self, parent=None):
         super().__init__(parent)
         lay = QtWidgets.QVBoxLayout(self)
@@ -355,11 +373,10 @@ class ControlsPanel(QtWidgets.QWidget):
             lay.addWidget(box)
             return box
 
-        g = group("Brush")
+        # ---------------- Brush & strokes ----------------
+        g = group("Brush && strokes")
         self.brush_radius = _SliderRow("radius (px)", 0.5, 40.0, 4.0, "{:.1f}")
         g.addWidget(self.brush_radius)
-        self.erase_active_only = QtWidgets.QCheckBox("Erase/cut only the selected instance(s)")
-        g.addWidget(self.erase_active_only)
         self.auto_increment = QtWidgets.QCheckBox("Auto-increment instance after each stroke")
         self.auto_increment.setChecked(True)
         self.auto_increment.setToolTip(
@@ -368,74 +385,34 @@ class ControlsPanel(QtWidgets.QWidget):
             "building one filament from several strokes; toggle back on when done."
         )
         g.addWidget(self.auto_increment)
-
-        g = group("Smart assists")
-        self.auto_smooth = QtWidgets.QCheckBox("Auto-smooth strokes on placement")
-        self.auto_smooth.setChecked(True)
-        g.addWidget(self.auto_smooth)
-        self.smooth_strength = _SliderRow("centerline smoothing", 0.0, 20.0, 4.0, "{:.1f}")
-        g.addWidget(self.smooth_strength)
-        self.width_smooth = _SliderRow("width smoothing", 0.0, 1.0, 0.35)
-        self.width_smooth.setToolTip(
-            "Dynamic width only: how much the local FWHM width profile is pulled\n"
-            "toward the instance median. 0 = fully local variation, 1 = uniform width."
+        self.erase_active_only = QtWidgets.QCheckBox("Erase/cut only the selected instance(s)")
+        g.addWidget(self.erase_active_only)
+        pol = QtWidgets.QComboBox()
+        pol.addItems(["auto", "bright", "dark"])
+        pol.setToolTip(
+            "Are filaments brighter or darker than the background?\n"
+            "auto: calibrated from your own annotations (recommended).\n"
+            "Used by widths, snapping, auto-segment and scoring."
         )
-        g.addWidget(self.width_smooth)
-        wm_row = QtWidgets.QHBoxLayout()
-        wm_row.addWidget(QtWidgets.QLabel("ribbon width"))
-        self.width_method = QtWidgets.QComboBox()
-        self.width_method.addItem("dynamic (FWHM profile)", "dynamic")
-        self.width_method.addItem("consistent (FWHM median)", "consistent")
-        self.width_method.addItem("painted (area/length)", "painted")
-        self.width_method.setToolTip(
-            "How re-rendered ribbons get their width:\n"
-            "consistent — one width per instance, the median of perpendicular FWHM\n"
-            "    intensity profiles (falls back to area/length if the image gives no signal)\n"
-            "dynamic — locally varying width from the FWHM profile (despiked,\n"
-            "    interpolated across crossings, smoothed along the length)\n"
-            "painted — constant width = painted area / centerline length, image ignored"
-        )
-        wm_row.addWidget(self.width_method, 1)
-        g.addLayout(wm_row)
-        self.auto_center = QtWidgets.QCheckBox("Auto-center centerline on ridge")
-        self.auto_center.setChecked(True)
-        self.auto_center.setToolTip(
-            "On re-render, shift the centerline onto the measured intensity crest —\n"
-            "corrects strokes painted slightly off the filament. Off: keep exactly\n"
-            "where you painted. Inactive when ribbon width is 'painted'."
-        )
-        g.addWidget(self.auto_center)
+        self.polarity = pol
+        g.addLayout(self._combo_row("filament polarity", pol))
 
-        def _sync_width_widgets(_index: int = 0) -> None:
-            data = self.width_method.currentData()
-            self.width_smooth.setEnabled(data == "dynamic")
-            self.auto_center.setEnabled(data != "painted")
-
-        self.width_method.currentIndexChanged.connect(_sync_width_widgets)
-        _sync_width_widgets()
-        self.ridge_snap = QtWidgets.QCheckBox("Ridge snapping while painting (R)")
-        self.ridge_snap.setToolTip(
-            "Pull the stroke toward the nearest intensity ridge. Turn off to draw exactly where you point."
-        )
-        g.addWidget(self.ridge_snap)
-        self.snap_strength = _SliderRow("snap strength", 0.0, 1.0, 0.85)
-        g.addWidget(self.snap_strength)
-        pol_row = QtWidgets.QHBoxLayout()
-        pol_row.addWidget(QtWidgets.QLabel("filament polarity"))
-        self.polarity = QtWidgets.QComboBox()
-        self.polarity.addItems(["auto", "bright", "dark"])
-        pol_row.addWidget(self.polarity, 1)
-        g.addLayout(pol_row)
-
+        # ---------------- Auto-segment (Otsu) ----------------
         g = group("Auto-segment stroke (Otsu)")
         self.otsu_enabled = QtWidgets.QCheckBox("Snap strokes to the structure underneath")
         self.otsu_enabled.setToolTip(
             "Scribble roughly over a structure; an Otsu threshold computed from the\n"
             "pixels UNDER the stroke keeps only the actual bright/dark structure\n"
-            "(never leaking outside the scribble). Replaces ribbon smoothing while on.\n"
-            "Great for blobs and precise filament footprints."
+            "(never leaking outside the scribble). Great for blobs and precise\n"
+            "filament footprints."
         )
         g.addWidget(self.otsu_enabled)
+        self._otsu_hint = self._hint(
+            "While on: stroke smoothing and ridge snapping are bypassed — the "
+            "threshold defines the shape. Press M later for centerline cleanup."
+        )
+        self._otsu_hint.setVisible(False)
+        g.addWidget(self._otsu_hint)
         self.otsu_smooth = QtWidgets.QCheckBox("Smooth (morphological closing)")
         self.otsu_smooth.setChecked(True)
         g.addWidget(self.otsu_smooth)
@@ -449,7 +426,57 @@ class ControlsPanel(QtWidgets.QWidget):
         )
         g.addWidget(self.otsu_connectivity)
 
-        g = group("View (display only)")
+        # ---------------- Smoothing & width ----------------
+        g = group("Smoothing && width")
+        self.auto_smooth = QtWidgets.QCheckBox("Auto-smooth strokes on placement")
+        self.auto_smooth.setChecked(True)
+        g.addWidget(self.auto_smooth)
+        self.smooth_strength = _SliderRow("centerline smoothing", 0.0, 20.0, 4.0, "{:.1f}")
+        self.smooth_strength.setToolTip(
+            "Spline stiffness for stroke placement and the Smooth (M) action —\n"
+            "higher = straighter idealised curve."
+        )
+        g.addWidget(self.smooth_strength)
+        self.width_method = QtWidgets.QComboBox()
+        self.width_method.addItem("dynamic (FWHM profile)", "dynamic")
+        self.width_method.addItem("consistent (FWHM median)", "consistent")
+        self.width_method.addItem("painted (area/length)", "painted")
+        self.width_method.setToolTip(
+            "How re-rendered ribbons get their width:\n"
+            "dynamic — locally varying width from perpendicular FWHM profiles\n"
+            "    (despiked, interpolated across crossings, smoothed along the length)\n"
+            "consistent — one width per instance, the median FWHM\n"
+            "painted — constant width = painted area / centerline length, image ignored"
+        )
+        g.addLayout(self._combo_row("ribbon width", self.width_method))
+        self.width_smooth = _SliderRow("width smoothing", 0.0, 1.0, 0.35)
+        self.width_smooth.setToolTip(
+            "Dynamic width only: how much the local FWHM width profile is pulled\n"
+            "toward the instance median. 0 = fully local variation, 1 = uniform width."
+        )
+        g.addWidget(self.width_smooth)
+        self.auto_center = QtWidgets.QCheckBox("Auto-center centerline on ridge")
+        self.auto_center.setChecked(True)
+        self.auto_center.setToolTip(
+            "On re-render, shift the centerline onto the measured intensity crest —\n"
+            "corrects strokes painted slightly off the filament (small, consistent\n"
+            "shifts only). Off: keep exactly where you painted."
+        )
+        g.addWidget(self.auto_center)
+
+        # ---------------- Ridge snapping ----------------
+        g = group("Ridge snapping")
+        self.ridge_snap = QtWidgets.QCheckBox("Snap the brush to ridges while painting (R)")
+        self.ridge_snap.setToolTip(
+            "Track the nearest intensity ridge while you paint. Turn off to draw\n"
+            "exactly where you point (noisy or broken regions)."
+        )
+        g.addWidget(self.ridge_snap)
+        self.snap_strength = _SliderRow("snap strength", 0.0, 1.0, 0.85)
+        g.addWidget(self.snap_strength)
+
+        # ---------------- Display ----------------
+        g = group("Display (view only)")
         self.overlay_opacity = _SliderRow("overlay opacity", 0.0, 1.0, 0.72)
         g.addWidget(self.overlay_opacity)
         self.show_filaments = QtWidgets.QCheckBox("Show filament instances")
@@ -465,9 +492,8 @@ class ControlsPanel(QtWidgets.QWidget):
         self.gamma = _SliderRow("gamma", 0.2, 3.0, 1.0)
         g.addWidget(self.gamma)
 
-        g = group("Save options")
-        rule_row = QtWidgets.QHBoxLayout()
-        rule_row.addWidget(QtWidgets.QLabel("label overlap rule"))
+        # ---------------- Saving ----------------
+        g = group("Save options", expanded=False)
         self.overlap_rule = QtWidgets.QComboBox()
         self.overlap_rule.addItems(
             ["longest", "lowest", "highest", "random", "brightest", "darkest"]
@@ -480,8 +506,7 @@ class ControlsPanel(QtWidgets.QWidget):
             "brightest / darkest — instance with the higher / lower median grey value\n"
             "    in the SEM image on top (the npz always keeps the full overlap)"
         )
-        rule_row.addWidget(self.overlap_rule, 1)
-        g.addLayout(rule_row)
+        g.addLayout(self._combo_row("label overlap rule", self.overlap_rule))
         self.save_alpha = _SliderRow("overlay alpha", 0.0, 1.0, 0.72)
         g.addWidget(self.save_alpha)
         self.save_dim = _SliderRow("background dim", 0.1, 1.0, 1.0)
@@ -491,5 +516,33 @@ class ControlsPanel(QtWidgets.QWidget):
 
         self.width_label = QtWidgets.QLabel("width: —")
         self.width_label.setWordWrap(True)
+        self.width_label.setStyleSheet(
+            "background: palette(alternate-base); border-radius: 3px; padding: 4px;"
+        )
+        lay.addSpacing(4)
         lay.addWidget(self.width_label)
         lay.addStretch(1)
+
+        # ---------------- knob interactions ----------------
+        # Some settings override others; grey out whatever currently has no
+        # effect so conflicting combinations cannot be dialled in.
+        for w in (self.otsu_enabled, self.otsu_smooth, self.ridge_snap):
+            w.toggled.connect(self._sync_dependent_states)
+        self.width_method.currentIndexChanged.connect(self._sync_dependent_states)
+        self._sync_dependent_states()
+
+    def _sync_dependent_states(self, *_args) -> None:
+        otsu = self.otsu_enabled.isChecked()
+        self._otsu_hint.setVisible(otsu)
+        self.otsu_smooth.setEnabled(otsu)
+        self.otsu_kernel.setEnabled(otsu and self.otsu_smooth.isChecked())
+        self.otsu_connectivity.setEnabled(otsu)
+        # Otsu replaces the stroke-time pipeline: smoothing-on-placement and
+        # ridge snapping have no effect while it is on (M still uses the
+        # smoothing/width knobs, so those stay live)
+        self.auto_smooth.setEnabled(not otsu)
+        self.ridge_snap.setEnabled(not otsu)
+        self.snap_strength.setEnabled(not otsu and self.ridge_snap.isChecked())
+        data = self.width_method.currentData()
+        self.width_smooth.setEnabled(data == "dynamic")
+        self.auto_center.setEnabled(data != "painted")
