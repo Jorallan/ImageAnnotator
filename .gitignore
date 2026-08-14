@@ -5,3 +5,6 @@ __pycache__/
 _offscreen_check/
 demo/demo_sem.png
 demo/demo_sem_manual/
+build/
+dist/
+*.spec

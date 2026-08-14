@@ -34,6 +34,18 @@ python -m venv .venv
 .venv/Scripts/python run_annotator.py
 ```
 
+**Launchers (Windows):**
+
+- `PLECTA Annotator.bat` — double-click to start (you can also drag an image
+  file onto it to open that image directly). Uses `venv_cnt` if present, else
+  a local `.venv`, else `pythonw` on PATH.
+- `setup_and_run.bat` — for a machine that has Python 3.10+ but no
+  dependencies: creates a private `.venv` in this folder (one time) and starts
+  the app.
+- `build_exe.bat` — builds a fully standalone app in `dist\PLECTA_Annotator\`
+  (~240 MB) with **no Python required** on the target machine: zip that folder,
+  send it, the recipient runs `PLECTA_Annotator.exe`.
+
 You can pass a file or folder directly:
 
 ```bash

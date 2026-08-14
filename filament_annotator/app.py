@@ -21,6 +21,17 @@ def main(argv: list[str] | None = None) -> int:
     win = MainWindow()
     win.show()
 
+    import os
+
+    smoke = os.environ.get("PLECTA_SMOKE_TEST")
+    if smoke:  # packaging check: write a marker and quit after startup
+
+        def _smoke_ok():
+            Path(smoke).write_text("ok", encoding="utf-8")
+            app.quit()
+
+        QtCore.QTimer.singleShot(2500, _smoke_ok)
+
     if len(argv) > 1:
         target = Path(argv[1])
         if target.is_dir():
