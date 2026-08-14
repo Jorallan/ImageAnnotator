@@ -24,6 +24,20 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+rem remove PyInstaller's intermediate files - the exe in build\ is NOT
+rem runnable and only invites confusion; dist\ is the finished app
+rd /s /q "%HERE%build" 2>nul
+> "%HERE%dist\PLECTA_Annotator\README.txt" (
+    echo PLECTA Annotator Demo
+    echo =====================
+    echo Run PLECTA_Annotator.exe to start. No installation needed.
+    echo Keep this whole folder together - the exe needs the _internal folder.
+    echo Annotations are saved next to your images in ^<image^>_manual folders.
+)
 echo.
-echo Done: %HERE%dist\PLECTA_Annotator\PLECTA_Annotator.exe
+echo ============================================================
+echo  Done. The runnable app is:
+echo    %HERE%dist\PLECTA_Annotator\PLECTA_Annotator.exe
+echo  Zip the whole PLECTA_Annotator folder to share it.
+echo ============================================================
 pause
