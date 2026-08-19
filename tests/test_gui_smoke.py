@@ -134,23 +134,28 @@ def test_full_annotation_cycle(win, tmp_path):
         w.accept_bridge(0)
         assert len(w.model.ids()) == n_inst - 1
 
-    # --- save and verify every artifact ---
+    # --- save and verify the compact artifact set ---
     w.save_all()
     out = w.session.out_dir
     stem = w.session.stem
     for suffix in (
         "multilabel.npz",
-        "labels.tif",
-        "multilabel.tif",
-        "multilabel_ids.json",
         "overlay.png",
         "instances_color.png",
-        "overlap.png",
         "history.csv",
         "centerlines.json",
         "original.png",
+        "classes.json",
     ):
         assert (out / f"{stem}_{suffix}").exists(), suffix
+    for suffix in (
+        "labels.tif",
+        "multilabel.tif",
+        "multilabel_ids.json",
+        "overlap.png",
+        "blobs.tif",
+    ):
+        assert not (out / f"{stem}_{suffix}").exists(), suffix
 
     inst, shape = iof.load_multilabel_npz(out / f"{stem}_multilabel.npz")
     assert shape == w.model.shape

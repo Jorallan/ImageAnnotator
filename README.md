@@ -229,15 +229,14 @@ like any instance, but blob↔filament joins are refused, ridge snapping and
 gap bridges don't apply to blobs, and the width readout shows area /
 equivalent diameter instead of FWHM width.
 
-**Backward compatibility:** every standard artifact below contains *only
-filaments*, exactly as before. Blobs are written to two extra files —
-`<stem>_manual_blobs.npz` (same CSR format) and `<stem>_manual_blobs.tif`
-(flat labels) — whose names match none of the pipeline's discovery globs
-(`*_multilabel.npz`, `*_labels.tif`, ...), plus `<stem>_manual_classes.json`
-listing which IDs belong to which class. Old scripts pointed at the folder see
-a normal filament-only annotation; a blob-aware script can merge the two npz
-files with `{**load(multilabel), **load(blobs)}` — IDs never collide. The only
-shared artifact that shows blobs is the human-preview `_overlay.png`.
+**Backward compatibility:** the standard multilabel NPZ contains only
+filaments. Blobs are written to `<stem>_manual_blobs.npz` (the same CSR
+format), plus `<stem>_manual_classes.json` listing which IDs belong to which
+class. A blob-aware script can merge the two NPZ files with
+`{**load(multilabel), **load(blobs)}` — IDs never collide. The only shared
+artifact that shows blobs is the human-preview `_overlay.png`. Existing flat
+and layered TIFF annotations can still be opened, but the app no longer writes
+TIFF companions.
 
 ## Segmentation scores (Scores tab)
 
@@ -297,15 +296,12 @@ folder `<dir>/<stem>_manual/`:
 | File | Contents |
 | ---- | -------- |
 | `<stem>_manual_multilabel.npz` | **Primary format.** CSR-style overlap-aware instance set: `ids` (N), `indptr` (N+1), `indices` (flat row-major pixel indices, all instances concatenated), `shape` = [H, W] |
-| `<stem>_manual_labels.tif` | Flat uint16 label image (uint32 if any ID > 65535), 0 = background. A flat image can hold only ONE id per pixel, so pixels shared by crossing filaments must pick a winner — the *label overlap rule* in Save options decides: `longest` = largest-area instance wins (default), `lowest`/`highest` = smallest/largest ID wins, `random` = reproducible random winner, `brightest`/`darkest` = the instance with the higher/lower median grey value in the SEM image wins (brighter filament on top). Only this TIFF (and `_blobs.tif`) is affected; the `.npz` always keeps the full overlap |
-| `<stem>_manual_multilabel.tif` + `<stem>_manual_multilabel_ids.json` | One page per instance (pixels valued at the instance's ID) + `{"page_to_id": [...]}` sidecar |
 | `<stem>_manual_overlay.png` | SEM image with instances alpha-blended at `id_color(id)`, opacity 0.72 by default (alpha / background-dim / colour-gain adjustable in Save options) |
 | `<stem>_manual_instances_color.png` | Per-instance colour field alone, black background; overlap pixels are the average of the owners' colours |
-| `<stem>_manual_overlap.png` | 0/255 mask of pixels owned by more than one instance |
 | `<stem>_manual_history.csv` | Audit log, columns `step,action,ids_before,id_after,pixels_changed,note` — one row per mutating action (paint/erase/cut/join/smooth/delete, plus undo/redo markers) |
 | `<stem>_manual_centerlines.json` | Optional interchange: smoothed per-filament polylines `{"id", "centerline_xy" [(x,y)…], "width_px"}` |
 | `<stem>_manual_original.<ext>` | Copy of the source image, so the folder is self-contained for later correction rounds |
-| `<stem>_manual_blobs.npz` / `.tif` | Blob instances only (CSR npz + flat labels) — written only when blobs exist, deleted when the last blob is removed |
+| `<stem>_manual_blobs.npz` | Blob instances only (CSR NPZ) — written only when blobs exist, deleted when the last blob is removed |
 | `<stem>_manual_classes.json` | `{"filament_ids": [...], "blob_ids": [...]}` |
 
 Instance colours are the pipeline's deterministic function

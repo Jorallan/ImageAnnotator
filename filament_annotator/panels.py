@@ -494,19 +494,6 @@ class ControlsPanel(QtWidgets.QWidget):
 
         # ---------------- Saving ----------------
         g = group("Save options", expanded=False)
-        self.overlap_rule = QtWidgets.QComboBox()
-        self.overlap_rule.addItems(
-            ["longest", "lowest", "highest", "random", "brightest", "darkest"]
-        )
-        self.overlap_rule.setToolTip(
-            "The flat _labels.tif stores one ID per pixel, so crossings need a winner:\n"
-            "longest — largest-area instance on top (default)\n"
-            "lowest / highest — smallest / largest ID on top\n"
-            "random — reproducible random winner\n"
-            "brightest / darkest — instance with the higher / lower median grey value\n"
-            "    in the SEM image on top (the npz always keeps the full overlap)"
-        )
-        g.addLayout(self._combo_row("label overlap rule", self.overlap_rule))
         self.save_alpha = _SliderRow("overlay alpha", 0.0, 1.0, 0.72)
         g.addWidget(self.save_alpha)
         self.save_dim = _SliderRow("background dim", 0.1, 1.0, 1.0)

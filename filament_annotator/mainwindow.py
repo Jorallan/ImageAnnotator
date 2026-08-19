@@ -1472,13 +1472,6 @@ class MainWindow(QtWidgets.QMainWindow):
                 if self.model.is_blob(cid)
             }
             iof.save_multilabel_npz(ses.path("multilabel", "npz"), fil, shape)
-            iof.save_labels_tif(
-                ses.path("labels", "tif"), fil, shape,
-                rule=self.controls.overlap_rule.currentText(), image=self.image,
-            )
-            iof.save_multilabel_tif(
-                ses.path("multilabel", "tif"), ses.path("multilabel_ids", "json"), fil, shape
-            )
             iof.save_preview_pngs(
                 ses.out_dir, ses.stem, fil, shape,
                 background_u8=self.display_u8,
@@ -1486,16 +1479,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 dim=self.controls.save_dim.value(),
                 gain=self.controls.save_gain.value(),
                 overlay_extra=blobs or None,
+                save_overlap=False,
             )
             iof.save_history_csv(ses.path("history", "csv"), self.history)
             self._export_centerlines(ses.path("centerlines", "json"))
             iof.save_classes_json(ses.path("classes", "json"), list(fil), list(blobs))
             if blobs:
                 iof.save_multilabel_npz(ses.path("blobs", "npz"), blobs, shape)
-                iof.save_labels_tif(
-                    ses.path("blobs", "tif"), blobs, shape,
-                    rule=self.controls.overlap_rule.currentText(), image=self.image,
-                )
             else:  # all blobs deleted: drop stale files so reload can't resurrect them
                 ses.path("blobs", "npz").unlink(missing_ok=True)
                 ses.path("blobs", "tif").unlink(missing_ok=True)

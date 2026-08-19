@@ -1,8 +1,7 @@
 """File formats and naming conventions of the downstream analysis pipeline.
 
-All formats here are contract-fixed — see README. The CSR ``.npz`` is the
-primary overlap-aware format; the flat label TIFF, multi-page TIFF + JSON
-sidecar, preview PNGs, history CSV and centerline JSON are companions.
+The CSR ``.npz`` is the primary overlap-aware save format. Legacy TIFF
+formats remain available for importing older annotations and explicit use.
 """
 
 from __future__ import annotations
@@ -196,14 +195,14 @@ def save_preview_pngs(
     dim: float = 1.0,
     gain: float = 1.0,
     overlay_extra: dict | None = None,
+    save_overlap: bool = True,
 ) -> None:
-    """Writes <stem>_overlay.png, <stem>_instances_color.png, <stem>_overlap.png.
+    """Writes the overlay and colour-field PNGs, plus overlap when requested.
 
     `background_u8`: greyscale uint8 (H, W) SEM display image, or None.
     `dim` scales the background, `gain` scales instance colours before the
     alpha blend. `overlay_extra` (e.g. blob instances) is blended into the
-    human-preview overlay PNG only — the colour-field and overlap PNGs keep
-    their filament-only contract."""
+    human-preview overlay PNG only — the colour-field stays filament-only."""
     rgb, count = instance_color_field(instances, shape)
     rgb_gained = np.clip(rgb * gain, 0.0, 1.0)
 
@@ -211,8 +210,9 @@ def save_preview_pngs(
     color_u8[count == 0] = 0
     Image.fromarray(color_u8).save(dir_path / f"{stem}_instances_color.png")
 
-    overlap = ((count > 1) * 255).astype(np.uint8)
-    Image.fromarray(overlap).save(dir_path / f"{stem}_overlap.png")
+    if save_overlap:
+        overlap = ((count > 1) * 255).astype(np.uint8)
+        Image.fromarray(overlap).save(dir_path / f"{stem}_overlap.png")
 
     if overlay_extra:
         rgb, count = instance_color_field({**instances, **overlay_extra}, shape)

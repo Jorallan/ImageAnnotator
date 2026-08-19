@@ -212,11 +212,10 @@ def test_gui_blob_cycle_and_backward_compat(tmp_path):
     masks = load_multilabel_npz(ses.path("multilabel", "npz"))  # reference loader
     assert sorted(masks) == [fil_id]
 
-    labels = iof.load_labels_tif(ses.path("labels", "tif"))[0]
-    assert blob_id not in labels
-
     blob_masks = load_multilabel_npz(ses.path("blobs", "npz"))
     assert sorted(blob_masks) == [blob_id]
+    assert not ses.path("labels", "tif").exists()
+    assert not ses.path("blobs", "tif").exists()
 
     classes = json.loads(ses.path("classes", "json").read_text())
     assert classes == {"filament_ids": [fil_id], "blob_ids": [blob_id]}

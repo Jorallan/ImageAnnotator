@@ -81,9 +81,8 @@ def main(out_dir: Path) -> int:
     ses = win.session
     missing = []
     for suffix in (
-        "multilabel.npz", "labels.tif", "multilabel.tif", "multilabel_ids.json",
-        "overlay.png", "instances_color.png", "overlap.png", "history.csv",
-        "centerlines.json", "original.png",
+        "multilabel.npz", "overlay.png", "instances_color.png", "history.csv",
+        "centerlines.json", "original.png", "classes.json",
     ):
         p = ses.out_dir / f"{ses.stem}_{suffix}"
         if not p.exists():
