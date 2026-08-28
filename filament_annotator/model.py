@@ -53,11 +53,6 @@ class AnnotationModel:
     def area(self, cid: int) -> int:
         return int(self.instances[cid].size)
 
-    def mask_for(self, cid: int) -> np.ndarray:
-        m = np.zeros(self.height * self.width, dtype=bool)
-        m[self.instances[cid]] = True
-        return m.reshape(self.shape)
-
     def bbox_for(self, cid: int, pad: int = 0) -> tuple[int, int, int, int]:
         """(r0, r1, c0, c1) half-open bounding box of an instance."""
         flat = self.instances[cid]

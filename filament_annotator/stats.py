@@ -11,7 +11,7 @@ from scipy import ndimage as ndi
 
 from .model import AnnotationModel
 from .panels import _SliderRow
-from .qt_compat import Qt, QtCore, QtGui, QtWidgets
+from .qt_compat import PAD, Qt, QtCore, QtGui, QtWidgets
 
 # ---------------------------------------------------------------------------
 # computation
@@ -339,7 +339,7 @@ class StatsPanel(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setContentsMargins(PAD, PAD, PAD, PAD)
 
         self.refresh_btn = QtWidgets.QPushButton("Refresh statistics")
         self.refresh_btn.clicked.connect(self.refreshRequested.emit)

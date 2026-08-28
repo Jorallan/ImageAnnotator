@@ -1,9 +1,7 @@
-# Qt binding: PyQt5 is the tested default on this machine (PyQt6 also works
-# if importable — the app auto-detects; see filament_annotator/qt_compat.py)
-PyQt5>=5.15
+PyQt5>=5.15        # PyQt6 also works; the app auto-detects (see qt_compat.py)
 numpy>=1.26
 scipy>=1.11
 scikit-image>=0.22
 tifffile>=2023.9.26
 Pillow>=10.0
-pytest>=7.4
+pytest>=7.4        # tests only

@@ -29,7 +29,7 @@ def centerline(y, x0, x1, n=120):
 def test_filament_on_ridge_beats_hallucinated():
     img = ridge_image()
     bg = proc.estimate_background(img, sigma=25)
-    noise = scoring.noise_scale(img, bg)
+    noise = proc.estimate_noise(img)
 
     on_ridge, _ = scoring.score_filament(img, bg, noise, centerline(150, 20, 380), 5.9, 1)
     on_nothing, _ = scoring.score_filament(img, bg, noise, centerline(60, 20, 380), 5.9, 1)
@@ -43,7 +43,7 @@ def test_filament_score_survives_illumination_gradient():
     """Same ridge, brighter half vs darker half: scores must be comparable."""
     img = ridge_image()
     bg = proc.estimate_background(img, sigma=25)
-    noise = scoring.noise_scale(img, bg)
+    noise = proc.estimate_noise(img)
     left, _ = scoring.score_filament(img, bg, noise, centerline(150, 20, 190), 5.9, 1)
     right, _ = scoring.score_filament(img, bg, noise, centerline(150, 210, 380), 5.9, 1)
     assert abs(left - right) < 20
@@ -52,7 +52,7 @@ def test_filament_score_survives_illumination_gradient():
 def test_filament_wrong_width_penalised():
     img = ridge_image()
     bg = proc.estimate_background(img, sigma=25)
-    noise = scoring.noise_scale(img, bg)
+    noise = proc.estimate_noise(img)
     good_w, _ = scoring.score_filament(img, bg, noise, centerline(150, 20, 380), 5.9, 1)
     bad_w, _ = scoring.score_filament(img, bg, noise, centerline(150, 20, 380), 30.0, 1)
     assert good_w > bad_w
@@ -63,7 +63,7 @@ def test_blob_scoring_contrast_and_holes():
     img = (0.4 + rng.normal(0, 0.03, (200, 200))).astype(np.float32)
     img[60:120, 60:130] += 0.5  # a real bright blob region
     bg = proc.estimate_background(img, sigma=25)
-    noise = scoring.noise_scale(img, bg)
+    noise = proc.estimate_noise(img)
 
     mask_real = np.zeros((80, 90), dtype=bool)
     mask_real[10:70, 10:80] = True  # aligned with the bright region (origin 50,50)
@@ -89,7 +89,7 @@ def test_dark_blob_scores_too():
     img = (0.7 + rng.normal(0, 0.03, (200, 200))).astype(np.float32)
     img[80:140, 80:140] -= 0.4
     bg = proc.estimate_background(img, sigma=25)
-    noise = scoring.noise_scale(img, bg)
+    noise = proc.estimate_noise(img)
     mask = np.zeros((80, 80), dtype=bool)
     mask[10:70, 10:70] = True
     dark, _ = scoring.score_blob(img, bg, noise, mask, (70, 70))
@@ -116,7 +116,7 @@ def test_scoring_on_dense_mat():
     noise inflation by structure."""
     img, rows, slopes = dense_mat_image()
     bg = proc.estimate_background(img, sigma=25)
-    noise = scoring.noise_scale(img)
+    noise = proc.estimate_noise(img)
     # noise must reflect pixel noise (~0.04), not structure (~0.3)
     assert noise < 0.1
 
@@ -204,9 +204,11 @@ def test_gui_score_panel(tmp_path):
     # worst first: hallucinated instance on top
     top_id = w.score_panel.table.item(0, 0).data(0x0100)  # Qt.UserRole
     assert top_id == bad_id
-    top_score = float(w.score_panel.table.item(0, 2).text())
-    bottom_score = float(w.score_panel.table.item(1, 2).text())
+    # the cell shows a band marker with the number; the raw score is in UserRole
+    top_score = float(w.score_panel.table.item(0, 2).data(0x0100))
+    bottom_score = float(w.score_panel.table.item(1, 2).data(0x0100))
     assert bottom_score > top_score
+    assert w.score_panel.table.item(0, 2).text().split()[0] in ("●", "▲", "■")
 
     # clicking a row selects the instance on the canvas...
     w.score_panel._on_cell_clicked(0, 0)

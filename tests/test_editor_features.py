@@ -1,4 +1,4 @@
-"""v2 features: multi-image documents, ribbon, line/path tools, Otsu
+"""Editor features: multi-image documents, ribbon, line/path tools, Otsu
 auto-segment, auto-increment, incremental overlay renderer."""
 
 import os
@@ -113,7 +113,7 @@ def test_incremental_renderer_matches_full_recompute():
     np.testing.assert_array_equal(out_sel, full(set(), {ids[0]}))
 
 
-# ------------------------------------------------------------- GUI (v2) -----
+# ----------------------------------------------------------------- GUI -----
 
 
 _APP = None  # strong reference — an unbound QApplication is destroyed instantly
@@ -421,4 +421,86 @@ def test_controls_knob_interactions(tmp_path):
     assert c.width_smooth.isEnabled() and c.auto_center.isEnabled()
 
     w._dirty = False
+    w.close()
+
+
+# ------------------------------------------------------- shell / a11y ------
+
+
+def test_score_bands_are_readable_without_colour():
+    """Every band carries a marker and a word, so the score is not conveyed by
+    colour alone, and the text colour is picked for contrast against it."""
+    from filament_annotator.qt_compat import contrasting_text
+    from filament_annotator.scoring import _score_band
+
+    seen = set()
+    for score in (100.0, 85.0, 70.0, 69.9, 55.0, 40.0, 39.9, 10.0, 0.0):
+        marker, word, color = _score_band(score)
+        assert marker and word
+        seen.add(word)
+        fg = contrasting_text(color)
+        assert fg.name() in ("#000000", "#ffffff")
+    assert seen == {"good", "check", "poor"}
+
+
+def test_contrasting_text_picks_the_readable_side():
+    from filament_annotator.qt_compat import QtGui, contrasting_text
+
+    assert contrasting_text(QtGui.QColor(255, 255, 255)).name() == "#000000"
+    assert contrasting_text(QtGui.QColor(0, 0, 0)).name() == "#ffffff"
+
+
+def test_empty_state_and_panel_recovery(tmp_path):
+    """A closed dock must be reachable again, and Reset layout restores the
+    default arrangement."""
+    from filament_annotator.qt_compat import QtWidgets
+    from filament_annotator.mainwindow import MainWindow
+
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    w = MainWindow()
+    w.show()
+
+    assert not w.canvas._image_set  # empty state is what gets painted
+
+    w.dock_controls.close()
+    assert not w.dock_controls.isVisible()
+    w.dock_controls.toggleViewAction().trigger()  # the View-tab button
+    assert w.dock_controls.isVisible()
+
+    w.dock_stats.show()
+    w.reset_layout()
+    assert not w.dock_stats.isVisible()  # default has Statistics closed
+    assert w.dock_controls.isVisible()
+    w.close()
+
+
+def test_drop_opens_images_and_ignores_junk(tmp_path):
+    from PIL import Image
+
+    from filament_annotator.qt_compat import QtCore, QtGui, QtWidgets
+    from filament_annotator.mainwindow import MainWindow
+
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    w = MainWindow()
+
+    img = tmp_path / "drop.png"
+    Image.fromarray(np.full((64, 64), 90, np.uint8)).save(img)
+    junk = tmp_path / "notes.txt"
+    junk.write_text("not an image", encoding="utf-8")
+
+    mime = QtCore.QMimeData()
+    mime.setUrls([QtCore.QUrl.fromLocalFile(str(img)), QtCore.QUrl.fromLocalFile(str(junk))])
+    ev = QtGui.QDropEvent(
+        QtCore.QPointF(10, 10),
+        QtCore.Qt.DropAction.CopyAction,
+        mime,
+        QtCore.Qt.MouseButton.LeftButton,
+        QtCore.Qt.KeyboardModifier.NoModifier,
+    )
+    w.dropEvent(ev)
+    assert len(w.documents) == 1  # the .txt was ignored
+    assert w.documents[0].source_path == img
+
+    for d in w.documents:
+        d.dirty = False
     w.close()

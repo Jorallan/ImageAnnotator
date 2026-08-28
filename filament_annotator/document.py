@@ -1,6 +1,6 @@
 """Per-image annotation document: everything that belongs to ONE image.
 
-v2 keeps several documents open at once (the Images panel); the main window
+Several documents stay open at once (the Images panel); the main window
 operates on the active one through thin property delegation."""
 
 from __future__ import annotations
@@ -80,6 +80,13 @@ class Document:
             history=list(history),
         )
 
+    def clear_caches(self) -> None:
+        """Drop every derived-measurement cache (one place, so a new cache
+        cannot be forgotten by a caller)."""
+        self.skel_cache.clear()
+        self.stats_cache.clear()
+        self.score_cache.clear()
+
     def apply_crop(self, r0: int, r1: int, c0: int, c1: int) -> None:
         """Crop image + annotation in place (undo stacks become invalid)."""
         self.model = self.model.cropped(r0, r1, c0, c1)
@@ -94,9 +101,7 @@ class Document:
         self.was_cropped = True
         self.undo.clear()
         self.redo.clear()
-        self.skel_cache.clear()
-        self.stats_cache.clear()
-        self.score_cache.clear()
+        self.clear_caches()
         self.consensus_pol = None
         self.thumbnail = None
         self.dirty = True

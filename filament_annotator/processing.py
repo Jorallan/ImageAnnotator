@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import interpolate, ndimage as ndi
-from skimage.morphology import skeletonize
+from skimage.morphology import disk, skeletonize
 
 # ---------------------------------------------------------------------------
 # stroke rasterisation
@@ -558,8 +558,6 @@ def otsu_segment_stroke(
         seg = (crop > float(np.median(vals))) & mask
 
     if smooth and seg.any():  # closing: bridge small gaps, round the boundary
-        from skimage.morphology import disk
-
         st = disk(max(int(kernel_size), 1))
         seg = ndi.binary_erosion(ndi.binary_dilation(seg, structure=st), structure=st)
     if force_connectivity and seg.any():
@@ -587,8 +585,6 @@ def cleanup_blob(mask: np.ndarray, radius: int = 2) -> np.ndarray:
     """Morphological cleanup for a blob instance: close small gaps, fill
     holes, then open to smooth ragged edges. Returns the input unchanged if
     cleanup would erase everything."""
-    from skimage.morphology import disk
-
     radius = max(int(radius), 1)
     st = disk(radius)
     m = ndi.binary_closing(mask, structure=st)

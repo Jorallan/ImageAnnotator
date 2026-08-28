@@ -54,8 +54,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle(self.APP_NAME)
         self.resize(1500, 950)
 
-        # ---- state: everything per-image lives in Document; the properties
-        # below delegate to the active one so v1 logic runs unchanged ----
+        # everything per-image lives in Document; the properties below
+        # delegate to whichever one is active
         self.documents: list[Document] = []
         self._doc: Document | None = None
         self._doc_index: int = -1
@@ -68,6 +68,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # ---- widgets ----
         self.canvas = AnnotatorCanvas()
         self.setCentralWidget(self.canvas)
+        self.setAcceptDrops(True)
         self.controls = ControlsPanel()
         self.instances_panel = InstancePanel()
         self.history_panel = HistoryPanel()
@@ -78,43 +79,129 @@ class MainWindow(QtWidgets.QMainWindow):
         self.right_tabs.addTab(self.instances_panel, "Instances")
         self.right_tabs.addTab(self.bridge_panel, "Bridges")
         self.right_tabs.addTab(self.score_panel, "Scores")
-        dock_r = QtWidgets.QDockWidget("Instances")
-        dock_r.setWidget(self.right_tabs)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock_r)
+        self.dock_instances = QtWidgets.QDockWidget("Instances")
+        self.dock_instances.setObjectName("dock_instances")
+        self.dock_instances.setWidget(self.right_tabs)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_instances)
 
         scroll = QtWidgets.QScrollArea()
         scroll.setWidget(self.controls)
         scroll.setWidgetResizable(True)
-        dock_c = QtWidgets.QDockWidget("Controls")
-        dock_c.setWidget(scroll)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock_c)
+        self.dock_controls = QtWidgets.QDockWidget("Controls")
+        self.dock_controls.setObjectName("dock_controls")
+        self.dock_controls.setWidget(scroll)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_controls)
 
-        dock_h = QtWidgets.QDockWidget("History")
-        dock_h.setWidget(self.history_panel)
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock_h)
-        dock_h.setMaximumHeight(220)
+        self.dock_history = QtWidgets.QDockWidget("History")
+        self.dock_history.setObjectName("dock_history")
+        self.dock_history.setWidget(self.history_panel)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_history)
+        self.dock_history.setMaximumHeight(220)
 
         self.stats_panel = StatsPanel()
         stats_scroll = QtWidgets.QScrollArea()
         stats_scroll.setWidget(self.stats_panel)
         stats_scroll.setWidgetResizable(True)
         self.dock_stats = QtWidgets.QDockWidget("Statistics")
+        self.dock_stats.setObjectName("dock_stats")
         self.dock_stats.setWidget(stats_scroll)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_stats)
         self.dock_stats.hide()  # opened on demand via the Stats button (T)
 
         self.images_panel = ImagesPanel()
-        dock_i = QtWidgets.QDockWidget("Images")
-        dock_i.setWidget(self.images_panel)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock_i)
-        dock_i.setMaximumWidth(190)
+        self.dock_images = QtWidgets.QDockWidget("Images")
+        self.dock_images.setObjectName("dock_images")
+        self.dock_images.setWidget(self.images_panel)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_images)
+        self.dock_images.setMaximumWidth(190)
 
         self._build_toolbar()
         self._wire_signals()
+        # Controls need 318px of content: any narrower and the dock shows a
+        # permanent horizontal scrollbar. Give the instance/score tables the
+        # larger share of the column — they are what gets read while working.
+        self.resizeDocks([self.dock_controls], [360], Qt.Orientation.Horizontal)
+        self.resizeDocks(
+            [self.dock_instances, self.dock_controls], [560, 420], Qt.Orientation.Vertical
+        )
+        # captured before any restore, so "Reset layout" always has a target
+        self._default_geometry = self.saveGeometry()
+        self._default_state = self.saveState()
+        self._restore_layout()
         self.statusBar().showMessage("Open an image (Ctrl+O) or a results folder (Ctrl+Shift+O) to start")
 
     # ------------------------------------------------------------------
-    # active-document delegation (v1 attribute names -> Document fields)
+    # window layout persistence
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _settings():
+        # offscreen runs are tests and packaging checks: never let them read or
+        # write the real user's saved layout
+        import os
+
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return None
+        return QtCore.QSettings("PLECTA", "Annotator")
+
+    def _restore_layout(self) -> None:
+        """Reopen with the window size and panel arrangement of last session."""
+        try:
+            s = self._settings()
+            if s is None:
+                return
+            geom, state = s.value("geometry"), s.value("state")
+            if geom is not None:
+                self.restoreGeometry(geom)
+            if state is not None:
+                self.restoreState(state)
+        except Exception:  # a stale/corrupt value must never block startup
+            traceback.print_exc()
+
+    def _save_layout(self) -> None:
+        try:
+            s = self._settings()
+            if s is None:
+                return
+            s.setValue("geometry", self.saveGeometry())
+            s.setValue("state", self.saveState())
+        except Exception:
+            traceback.print_exc()
+
+    def reset_layout(self) -> None:
+        self.restoreGeometry(self._default_geometry)
+        self.restoreState(self._default_state)
+        self.dock_stats.hide()
+        self.statusBar().showMessage("Window layout reset to defaults")
+
+    # ------------------------------------------------------------------
+    # drag & drop
+    # ------------------------------------------------------------------
+
+    IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+
+    def dragEnterEvent(self, ev):
+        if any(self._droppable(u) for u in ev.mimeData().urls()):
+            ev.acceptProposedAction()
+
+    dragMoveEvent = dragEnterEvent
+
+    def _droppable(self, url) -> bool:
+        if not url.isLocalFile():
+            return False
+        p = Path(url.toLocalFile())
+        return p.is_dir() or p.suffix.lower() in self.IMAGE_SUFFIXES
+
+    def dropEvent(self, ev):
+        paths = [Path(u.toLocalFile()) for u in ev.mimeData().urls() if self._droppable(u)]
+        if not paths:
+            return
+        ev.acceptProposedAction()
+        for p in paths:
+            self.open_folder(p) if p.is_dir() else self.open_image(p)
+
+    # ------------------------------------------------------------------
+    # active-document delegation (self.<name> -> self._doc.<field>)
     # ------------------------------------------------------------------
 
     def _mk(field, default):  # noqa: N805 — descriptor factory, not a method
@@ -277,6 +364,23 @@ class MainWindow(QtWidgets.QMainWindow):
         view = self.ribbon.add_ribbon_tab("View")
         self.ribbon.add_group(view, "Zoom", [act_fit, act_11])
         self.ribbon.add_group(view, "Layers", [self.act_overlay])
+        # without these a closed dock could not be brought back
+        panel_acts = []
+        for dock, label in (
+            (self.dock_images, "Images"),
+            (self.dock_instances, "Instances"),
+            (self.dock_controls, "Controls"),
+            (self.dock_history, "History"),
+            (self.dock_stats, "Statistics"),
+        ):
+            a = dock.toggleViewAction()
+            a.setText(label)
+            a.setToolTip(f"Show/hide the {label} panel")
+            panel_acts.append(a)
+        self.ribbon.add_group(view, "Panels", panel_acts)
+        act_reset_layout = act("Reset layout", self.reset_layout,
+                               tip="Restore the default window size and panel arrangement")
+        self.ribbon.add_group(view, "Window", [act_reset_layout])
         self.ribbon.finish_tab(view)
 
         self.ribbon.setCurrentIndex(1)  # Annotate is the working tab
@@ -735,29 +839,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.history.append(entry)
         self.history_panel.append_entry(entry)
 
-    def undo(self):
-        if not self._undo or self.model is None:
+    def _step_history(self, take: list, put: list, action: str) -> None:
+        """Move one snapshot between the undo and redo stacks."""
+        if not take or self.model is None:
             return
-        self._redo.append(self.model.snapshot())
-        self.model.restore(self._undo.pop())
+        put.append(self.model.snapshot())
+        self.model.restore(take.pop())
         self._sanitise_viewstate()
-        self._skel_cache.clear()
-        self._stats_cache.clear()
-        self._score_cache.clear()
-        self._log("undo")
+        self._doc.clear_caches()  # a restored frame invalidates every measurement
+        self._log(action)
         self._after_mutation(())
 
+    def undo(self):
+        self._step_history(self._undo, self._redo, "undo")
+
     def redo(self):
-        if not self._redo or self.model is None:
-            return
-        self._undo.append(self.model.snapshot())
-        self.model.restore(self._redo.pop())
-        self._sanitise_viewstate()
-        self._skel_cache.clear()
-        self._stats_cache.clear()
-        self._score_cache.clear()
-        self._log("redo")
-        self._after_mutation(())
+        self._step_history(self._redo, self._undo, "redo")
 
     def _sanitise_viewstate(self):
         live = set(self.model.instances)
@@ -896,9 +993,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._finish_erase(points_rc, split=False)
             elif tool == Tool.CUT:
                 self._finish_erase(points_rc, split=True)
-        except Exception:
+        except Exception as e:
+            # the packaged app is built --windowed, so there is no console to
+            # read: the message itself has to carry the reason
             traceback.print_exc()
-            self.statusBar().showMessage("Stroke failed — see console")
+            self.statusBar().showMessage(
+                f"{tool.value} failed: {type(e).__name__}: {e} — the annotation is unchanged"
+            )
 
     def _finish_paint(self, points: np.ndarray):
         radius = self.canvas.brush_radius
@@ -1076,7 +1177,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._log("delete", ids, None, total, "")
         self._sanitise_viewstate()
         self._after_mutation(ids)
-        self.statusBar().showMessage(f"deleted {', '.join('#' + str(i) for i in ids)} ({total}px)")
+        self.statusBar().showMessage(
+            f"deleted {', '.join('#' + str(i) for i in ids)} ({total}px) — Ctrl+Z to undo"
+        )
 
     def join_selected(self):
         if self.model is None or len(self.selected) < 2:
@@ -1203,7 +1306,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def refresh_scores(self):
         if self.model is None:
             return
-        QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(Qt.CursorShape.WaitCursor))
+        self._begin_busy(f"Scoring {len(self.model.instances)} instance(s)…")
         try:
             # polarity calibrated from the annotation itself (robust on dense
             # mats where the global auto-guess can flip)
@@ -1225,7 +1328,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 rows.append((cid, self.model.class_name(cid), score, tip))
             self.score_panel.set_scores(rows)
         finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
+            self._end_busy()
 
     def _on_score_row_clicked(self, cid: int):
         if self.model is None or cid not in self.model.instances:
@@ -1286,15 +1389,16 @@ class MainWindow(QtWidgets.QMainWindow):
     def refresh_stats(self):
         if self.model is None:
             return
-        QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(Qt.CursorShape.WaitCursor))
+        self._begin_busy("Computing statistics…")
         try:
             res = compute_stats(self.model, self._per_filament_stats)
             self.stats_panel.set_stats(res)
             self._update_heatmap()
-        except Exception:
+        except Exception as e:
             traceback.print_exc()
+            self.statusBar().showMessage(f"Statistics failed: {type(e).__name__}: {e}")
         finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
+            self._end_busy()
 
     def _on_heatmap_toggled(self, on: bool):
         self.canvas.set_heatmap_visible(on)
@@ -1384,7 +1488,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def refresh_bridges(self):
         if self.model is None:
             return
-        QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(Qt.CursorShape.WaitCursor))
+        self._begin_busy("Searching for gap bridges…")
         try:
             paths = {
                 cid: self._centerline(cid)
@@ -1393,7 +1497,7 @@ class MainWindow(QtWidgets.QMainWindow):
             }
             self._suggestions = proc.find_bridge_suggestions(paths)
         finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
+            self._end_busy()
         for item in self._bridge_items:
             self.canvas.scene().removeItem(item)
         self._bridge_items = []
@@ -1523,6 +1627,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------
 
+    def _begin_busy(self, message: str) -> None:
+        """Wait cursor + a status line saying what is running. Scoring a large
+        annotation blocks for a second or two; a frozen window with no
+        explanation reads as a hang."""
+        self.statusBar().showMessage(message)
+        QtWidgets.QApplication.setOverrideCursor(QtGui.QCursor(Qt.CursorShape.WaitCursor))
+        QtWidgets.QApplication.processEvents()  # let the message actually paint
+
+    def _end_busy(self) -> None:
+        QtWidgets.QApplication.restoreOverrideCursor()
+
     def _error(self, msg: str):
         QtWidgets.QMessageBox.warning(self, self.APP_NAME, msg)
 
@@ -1543,4 +1658,5 @@ class MainWindow(QtWidgets.QMainWindow):
             elif ret == QtWidgets.QMessageBox.StandardButton.Cancel:
                 ev.ignore()
                 return
+        self._save_layout()
         ev.accept()

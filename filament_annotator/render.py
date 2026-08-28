@@ -32,11 +32,6 @@ def load_grayscale_raw(path: Path) -> np.ndarray:
     return arr
 
 
-def load_grayscale(path: Path) -> np.ndarray:
-    """Load any supported image as float32 greyscale (original value range)."""
-    return load_grayscale_raw(path).astype(np.float32)
-
-
 def to_display_u8(image: np.ndarray) -> np.ndarray:
     """Percentile-normalised 8-bit version for display and overlay PNGs."""
     lo, hi = np.percentile(image, (0.5, 99.5))

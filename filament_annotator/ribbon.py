@@ -1,8 +1,8 @@
-"""Ribbon-style command bar: tabs of labelled action groups (v2 UI)."""
+"""Ribbon-style command bar: tabs of labelled action groups."""
 
 from __future__ import annotations
 
-from .qt_compat import Qt, QtCore, QtGui, QtWidgets
+from .qt_compat import CAPTION_CSS, Qt, QtWidgets
 
 
 class RibbonGroup(QtWidgets.QWidget):
@@ -19,7 +19,7 @@ class RibbonGroup(QtWidgets.QWidget):
         outer.addStretch(1)
         caption = QtWidgets.QLabel(title)
         caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        caption.setStyleSheet("color: palette(mid); font-size: 10px;")
+        caption.setStyleSheet(CAPTION_CSS)
         outer.addWidget(caption)
 
     def add_action(self, action) -> QtWidgets.QToolButton:
@@ -31,9 +31,6 @@ class RibbonGroup(QtWidgets.QWidget):
         btn.setStyleSheet("QToolButton { padding: 4px 8px; }")
         self.row.addWidget(btn)
         return btn
-
-    def add_widget(self, w: QtWidgets.QWidget) -> None:
-        self.row.addWidget(w)
 
 
 class RibbonBar(QtWidgets.QTabWidget):

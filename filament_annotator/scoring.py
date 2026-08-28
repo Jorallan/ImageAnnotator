@@ -31,12 +31,7 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from . import processing as proc
-from .qt_compat import Qt, QtCore, QtGui, QtWidgets
-
-
-def noise_scale(image: np.ndarray, background: np.ndarray | None = None) -> float:
-    """Pixel-noise sigma (high-pass MAD; `background` kept for API compat)."""
-    return proc.estimate_noise(image)
+from .qt_compat import Qt, QtCore, QtGui, QtWidgets, contrasting_text
 
 
 def consensus_polarity(
@@ -148,12 +143,22 @@ def score_blob(
 # ---------------------------------------------------------------------------
 
 
-def _score_color(score: float) -> QtGui.QColor:
-    if score >= 70:
-        return QtGui.QColor(46, 160, 67)
-    if score >= 40:
-        return QtGui.QColor(222, 155, 22)
-    return QtGui.QColor(202, 60, 48)
+# Score bands. The marker and word carry the meaning on their own, so the
+# colour is reinforcement rather than the only signal (colour-blind readers,
+# greyscale printouts). Text colour is derived for contrast, not hard-coded.
+_SCORE_BANDS = [
+    (70.0, "●", "good", QtGui.QColor(46, 160, 67)),
+    (40.0, "▲", "check", QtGui.QColor(222, 155, 22)),
+    (-1.0, "■", "poor", QtGui.QColor(202, 60, 48)),
+]
+
+
+def _score_band(score: float):
+    """(marker, word, colour) for a 0-100 score."""
+    for threshold, marker, word, color in _SCORE_BANDS:
+        if score >= threshold:
+            return marker, word, color
+    return _SCORE_BANDS[-1][1:]
 
 
 class ScorePanel(QtWidgets.QWidget):
@@ -168,8 +173,8 @@ class ScorePanel(QtWidgets.QWidget):
         self.score_btn.clicked.connect(self.scoreRequested.emit)
         self.info = QtWidgets.QLabel(
             "0–100, local-contrast based: does each instance sit on real image "
-            "structure? Worst first — review red/amber rows. Hover a row for the "
-            "breakdown. Advisory only, never saved."
+            "structure? Worst first — review ■ poor and ▲ check rows (● good ≥ 70). "
+            "Hover a row for the breakdown. Advisory only, never saved."
         )
         self.info.setWordWrap(True)
         self.table = QtWidgets.QTableWidget(0, 3)
@@ -215,9 +220,12 @@ class ScorePanel(QtWidgets.QWidget):
             id_item.setData(Qt.ItemDataRole.UserRole, cid)
             self.table.setItem(k, 0, id_item)
             self.table.setItem(k, 1, QtWidgets.QTableWidgetItem(cls))
-            sc = QtWidgets.QTableWidgetItem(f"{score:.0f}")
-            sc.setBackground(_score_color(score))
-            sc.setForeground(QtGui.QColor(255, 255, 255))
+            marker, word, color = _score_band(score)
+            sc = QtWidgets.QTableWidgetItem(f"{marker} {score:.0f}")
+            sc.setBackground(color)
+            sc.setForeground(contrasting_text(color))
+            sc.setData(Qt.ItemDataRole.UserRole, float(score))  # unformatted value
+            sc.setData(Qt.ItemDataRole.AccessibleTextRole, f"score {score:.0f} of 100, {word}")
             self.table.setItem(k, 2, sc)
             for col in range(3):
-                self.table.item(k, col).setToolTip(tip)
+                self.table.item(k, col).setToolTip(f"#{cid} — {word} ({score:.0f}/100)\n{tip}")

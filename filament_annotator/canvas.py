@@ -122,6 +122,7 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
             item.setPixmap(QtGui.QPixmap())
         self._heat_peak = None
         self._image_set = False
+        self.viewport().update()  # repaint the empty state
 
     def set_overlay_opacity(self, opacity: float) -> None:
         self.overlay_item.setOpacity(opacity)
@@ -149,8 +150,45 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
         self._heat_peak = peak if (peak is not None and peak > 0) else None
         self.viewport().update()
 
+    EMPTY_TITLE = "No image open"
+    EMPTY_LINES = [
+        "Ctrl+O — open one or more SEM images",
+        "Ctrl+Shift+O — open a results folder (correction mode)",
+        "or drop an image file onto this window",
+    ]
+
+    def _draw_empty_state(self, p: QtGui.QPainter) -> None:
+        """First-run guidance: a blank canvas should say what to do next."""
+        p.save()
+        p.resetTransform()
+        vw, vh = self.viewport().width(), self.viewport().height()
+        title_font = p.font()
+        title_font.setPointSizeF(max(title_font.pointSizeF() * 1.6, 12.0))
+        title_font.setWeight(QtGui.QFont.Weight.DemiBold)
+
+        p.setFont(title_font)
+        fm = p.fontMetrics()
+        y = vh / 2 - fm.height() * 2
+        p.setPen(QtGui.QColor(210, 212, 220))
+        p.drawText(
+            QtCore.QPointF((vw - fm.horizontalAdvance(self.EMPTY_TITLE)) / 2, y),
+            self.EMPTY_TITLE,
+        )
+
+        p.setFont(self.font())
+        fm = p.fontMetrics()
+        p.setPen(QtGui.QColor(150, 153, 165))
+        y += fm.height() * 1.8
+        for line in self.EMPTY_LINES:
+            p.drawText(QtCore.QPointF((vw - fm.horizontalAdvance(line)) / 2, y), line)
+            y += fm.height() * 1.35
+        p.restore()
+
     def drawForeground(self, p: QtGui.QPainter, rect) -> None:
         super().drawForeground(p, rect)
+        if not self._image_set:
+            self._draw_empty_state(p)
+            return
         peak = getattr(self, "_heat_peak", None)
         if peak is None or not self.heatmap_item.isVisible():
             return
@@ -197,6 +235,9 @@ class AnnotatorCanvas(QtWidgets.QGraphicsView):
         self.tool = tool
         self._line_anchor = None
         self._update_cursor_shape()
+        # take focus back from the panels, or Space-pan and the Path tool's
+        # Enter / Backspace / Esc keys would go to whichever table was clicked
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     # ---------------- PATH tool state ----------------
 

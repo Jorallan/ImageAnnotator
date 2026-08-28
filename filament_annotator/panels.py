@@ -6,7 +6,7 @@ import numpy as np
 
 from .colors import id_color_u8
 from .io_formats import HISTORY_COLUMNS, HistoryEntry
-from .qt_compat import Qt, QtCore, QtGui, QtWidgets
+from .qt_compat import HINT_CSS, PAD, Qt, QtCore, QtGui, QtWidgets
 
 
 class CollapsibleBox(QtWidgets.QWidget):
@@ -196,6 +196,7 @@ class InstancePanel(QtWidgets.QWidget):
             btn = QtWidgets.QPushButton("✕")
             btn.setFixedWidth(28)
             btn.setToolTip(f"Delete instance {cid}")
+            btn.setAccessibleName(f"Delete instance {cid}")  # "✕" alone is unreadable
             btn.clicked.connect(lambda _=False, c=cid: self.deleteRequested.emit(c))
             self.table.setCellWidget(row, 5, btn)
 
@@ -350,7 +351,7 @@ class ControlsPanel(QtWidgets.QWidget):
     def _hint(text: str) -> QtWidgets.QLabel:
         lbl = QtWidgets.QLabel(text)
         lbl.setWordWrap(True)
-        lbl.setStyleSheet("color: palette(mid); font-style: italic; font-size: 10px;")
+        lbl.setStyleSheet(HINT_CSS)
         return lbl
 
     @staticmethod
@@ -365,7 +366,7 @@ class ControlsPanel(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setContentsMargins(PAD, PAD, PAD, PAD)
         lay.setSpacing(0)
 
         def group(title: str, expanded: bool = True) -> CollapsibleBox:
