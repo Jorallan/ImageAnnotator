@@ -11,7 +11,7 @@ set "HERE=%~dp0"
 if /i "%~1"=="build" goto :build
 
 set "PY="
-if exist "C:\Repos\venv_cnt\Scripts\pythonw.exe" set "PY=C:\Repos\venv_cnt\Scripts\pythonw.exe"
+if exist "C:\Repos\_envs\py312\Scripts\pythonw.exe" set "PY=C:\Repos\_envs\py312\Scripts\pythonw.exe"
 if not defined PY if exist "%HERE%.venv\Scripts\pythonw.exe" set "PY=%HERE%.venv\Scripts\pythonw.exe"
 if not defined PY (
     where pythonw >nul 2>nul

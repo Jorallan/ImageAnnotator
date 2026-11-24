@@ -19,8 +19,8 @@ A PyQt desktop app (PyQt5 or PyQt6 — auto-detected) using numpy / scipy /
 scikit-image / tifffile / Pillow.
 
 ```bash
-# existing environment (e.g. C:\Repos\venv_cnt, which already has everything)
-C:/Repos/venv_cnt/Scripts/python.exe run_annotator.py
+# existing environment (e.g. C:\Repos\_envs\py312, which already has everything)
+C:/Repos/_envs/py312/Scripts/python.exe run_annotator.py
 
 # or a fresh one
 python -m venv .venv
