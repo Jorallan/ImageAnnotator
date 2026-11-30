@@ -304,7 +304,7 @@ class MainWindow(QtWidgets.QMainWindow):
             underline("Blob mode", "V"), self._on_blob_mode, "V", checkable=True,
             tip="New paint strokes create BLOB instances (area-like regions) instead of "
                 "filaments. Blobs skip ribbon smoothing and ridge snapping, and are saved "
-                "to separate _blobs files that old pipeline scripts never see.",
+                "to separate _blobs files that older scripts never see.",
         )
         act_rasterize = act("Rasterize", self.canvas.finish_path,
                             tip="Render the open Path as an instance at the measured width "
@@ -911,7 +911,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 if recentered is not None:
                     # re-fit the spline AFTER recentering, so any residual
                     # wiggle in the measured offsets can never survive into
-                    # the final centerline (the "snaky centerline" fix)
+                    # the final centerline
                     smoothed = proc.smooth_path(
                         recentered, strength=self.controls.smooth_strength.value()
                     )
@@ -1565,8 +1565,8 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             ses.out_dir.mkdir(parents=True, exist_ok=True)
             shape = self.model.shape
-            # every standard artifact is FILAMENT-ONLY (fixed downstream
-            # contract); blobs go to separate _blobs files old scripts never match
+            # every standard artifact is FILAMENT-ONLY (the multilabel NPZ
+            # contract); blobs go to separate _blobs files that older scripts never match
             fil = {
                 cid: v for cid, v in self.model.instances.items()
                 if not self.model.is_blob(cid)

@@ -1,4 +1,4 @@
-"""File formats and naming conventions of the downstream analysis pipeline.
+"""File formats and naming conventions of the multilabel annotation format read by PLECTA.
 
 The CSR ``.npz`` is the primary overlap-aware save format. Legacy TIFF
 formats remain available for importing older annotations and explicit use.
@@ -403,7 +403,7 @@ class DiscoveredInputs:
 
 
 def discover_inputs(folder: Path) -> DiscoveredInputs:
-    """Auto-discover annotation inputs in a folder per the pipeline's
+    """Auto-discover annotation inputs in a folder per the format's
     filename conventions (first matching pattern wins, sorted within)."""
     folder = Path(folder)
     out = DiscoveredInputs(folder=folder)

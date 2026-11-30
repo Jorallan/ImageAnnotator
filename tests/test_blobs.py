@@ -12,7 +12,7 @@ from filament_annotator import processing as proc
 from filament_annotator.model import AnnotationModel
 
 
-# --- reference loader copied VERBATIM from the pipeline spec -----------------
+# --- reference loader copied verbatim from the format spec -------------------
 def load_multilabel_npz(path):
     d = np.load(str(path), allow_pickle=False)
     shape = tuple(int(v) for v in d["shape"])

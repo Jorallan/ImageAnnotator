@@ -1,5 +1,5 @@
-"""Format-contract tests: the .npz must round-trip through the downstream
-pipeline's reference loader verbatim; TIFF/CSV/JSON companions must match
+"""Format-contract tests: the .npz must round-trip through the reference
+loader verbatim; TIFF/CSV/JSON companions must match
 their specs."""
 
 import csv
@@ -12,7 +12,7 @@ import tifffile
 from filament_annotator import io_formats as iof
 
 
-# --- reference loader copied VERBATIM from the pipeline spec -----------------
+# --- reference loader copied verbatim from the format spec -------------------
 def load_multilabel_npz(path):
     d = np.load(str(path), allow_pickle=False)
     shape = tuple(int(v) for v in d["shape"])
@@ -52,7 +52,7 @@ def test_npz_roundtrip_reference_loader(tmp_path):
     p = tmp_path / "x_multilabel.npz"
     iof.save_multilabel_npz(p, inst, shape)
 
-    masks = load_multilabel_npz(p)  # the pipeline's own loader
+    masks = load_multilabel_npz(p)  # the reference loader
     assert sorted(masks) == sorted(inst)
     for cid, flat in inst.items():
         assert masks[cid].shape == shape

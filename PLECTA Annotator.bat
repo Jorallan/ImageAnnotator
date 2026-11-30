@@ -4,7 +4,7 @@ rem    double-click                  start the app
 rem    drag an image onto this file  start with that image open
 rem    "PLECTA Annotator.bat" build  build the standalone dist\ app
 rem
-rem  Python search order: the shared venv_cnt environment, a local .venv, then
+rem  Python search order: a shared environment (if present), a local .venv, then
 rem  pythonw on PATH. If none has the dependencies, a local .venv is created.
 setlocal
 set "HERE=%~dp0"

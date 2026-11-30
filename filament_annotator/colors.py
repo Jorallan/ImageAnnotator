@@ -1,4 +1,4 @@
-"""Deterministic instance-ID -> colour mapping (must match downstream pipeline)."""
+"""Deterministic instance-ID -> colour mapping (shared with the PLECTA annotation tooling)."""
 
 from __future__ import annotations
 
