@@ -9,26 +9,40 @@ per-instance masks, not a flat label image. A second class, **blobs** (area-like
 regions such as contamination or fused bundles), can be annotated alongside
 filaments and is kept strictly separate on disk.
 
-Output files match the existing Python analysis pipeline's formats and naming
-exactly. Blob data lives only in extra `_blobs` files that older scripts never
-match, so pipelines unaware of blobs keep working unchanged.
+Output files use the multilabel NPZ format and naming read by PLECTA's evaluation
+code. Blob data lives only in extra `_blobs` files that older scripts never
+match, so tools unaware of blobs keep working unchanged.
+
+## Relation to PLECTA
+
+PLECTA (github.com/Jorallan/PLECTA) reconstructs filament instances from a mask
+without reading ground truth. The manual annotations made with this tool are the
+reference readings PLECTA is scored against: the `*_multilabel.npz` written here
+is the format of the reference annotations. The tool is machine-assisted (ridge
+snapping, FWHM widths, suggested gap bridges the annotator accepts or rejects),
+and the PLECTA annotation deposit describes how it was used.
+
+Pipeline context: CNT SEM (github.com/Jorallan/CNT_SEM; synthetic SEM and
+segmentation) and this tool supply images and annotations -> PLECTA (SEM mask to
+filament instances) -> PLECTA app (local web UI around PLECTA) -> PLECTA-DEM
+(reconstruction to DEM film geometry) -> CNT DEM / waLBerla (mesoscopic film
+simulation, separate repository). This repository is standalone: PLECTA is not
+required to run it.
 
 ## Setup & run
 
-A PyQt desktop app (PyQt5 or PyQt6 — auto-detected) using numpy / scipy /
-scikit-image / tifffile / Pillow.
+Requirements: Python 3.10+ and a PyQt desktop app (PyQt5 or PyQt6, auto-detected)
+using numpy / scipy / scikit-image / tifffile / Pillow (see `requirements.txt`).
+Developed on Windows; the launcher script is Windows-only, the Python code is not.
 
 ```bash
-# existing environment (e.g. C:\Repos\_envs\py312, which already has everything)
-C:/Repos/_envs/py312/Scripts/python.exe run_annotator.py
-
-# or a fresh one
 python -m venv .venv
-.venv/Scripts/pip install -r requirements.txt
+.venv/Scripts/pip install -r requirements.txt     # Linux/macOS: .venv/bin/pip
 .venv/Scripts/python run_annotator.py
 ```
 
-`PLECTA Annotator.bat` (Windows) covers the three common cases:
+`PLECTA Annotator.bat` (Windows) covers the three common cases (it uses a shared
+for a shared environment at `C:\Repos\_envs\py312`, then a local `.venv`):
 
 | Action | Result |
 | ------ | ------ |
@@ -43,8 +57,17 @@ python run_annotator.py path/to/image.tif      # open an SEM image
 python run_annotator.py path/to/results_dir    # correction mode (auto-discover)
 ```
 
-No real data handy? `python demo/make_demo_image.py` writes a synthetic
-`demo/demo_sem.png` to try it on.
+**Inputs:** a greyscale SEM image (PNG/TIFF/JPG, 8 or 16 bit), or a previous
+`<stem>_manual/` folder. **Outputs:** the `<stem>_manual/` folder described under
+*What gets saved*.
+
+Small example (no real data needed):
+
+```bash
+python demo/make_demo_image.py        # writes demo/demo_sem.png
+python run_annotator.py demo/demo_sem.png
+# paint a filament (P), Ctrl+S -> demo/demo_sem_manual/demo_sem_manual_multilabel.npz
+```
 
 ## Opening images and existing annotations
 
@@ -199,7 +222,7 @@ For a source image `<dir>/<stem>.<ext>`, everything goes to `<dir>/<stem>_manual
 | `<stem>_manual_blobs.npz` | Blob instances only (same CSR format) — written only when blobs exist, deleted when the last one is removed |
 | `<stem>_manual_classes.json` | `{"filament_ids": [...], "blob_ids": [...]}` |
 
-Instance colours are the pipeline's deterministic
+Instance colours are the deterministic
 `id_color(id) = ((id*53)%256, (id*97)%256, (id*193)%256) / 255`, identical across
 sessions and tools.
 
@@ -212,16 +235,20 @@ but the app no longer writes TIFF companions.
 ## Tests
 
 ```bash
-.venv/Scripts/python -m pytest tests -q
+.venv/Scripts/python -m pytest tests -q        # GUI tests run offscreen, no display needed
 ```
 
-97 tests cover the `.npz` round-trip through the pipeline's reference loader
+97 tests cover the `.npz` round-trip through the reference loader
 verbatim, label/multipage TIFF rules, discovery priorities and naming, smoothing,
 FWHM accuracy on synthetic filaments, ridge snapping, bridge geometry, scoring,
 panel recovery and drag-and-drop, and a full offscreen GUI cycle (paint → erase →
 cut → join → smooth → bridge → undo/redo → save → reopen).
 `tools/offscreen_check.py` runs the same end-to-end check without pytest.
 
-## License
+## Citation and licence
 
-MIT — see [LICENSE](LICENSE).
+If annotations made with this tool contribute to published work, cite the PLECTA
+paper and this repository (github.com/Jorallan/ImageAnnotator); no separate
+citation file is provided. Author: Oday Allan.
+
+Licence: MIT, see [LICENSE](LICENSE).
