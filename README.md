@@ -217,7 +217,7 @@ For a source image `<dir>/<stem>.<ext>`, everything goes to `<dir>/<stem>_manual
 | `<stem>_manual_overlay.png` | SEM image with instances alpha-blended at `id_color(id)` (alpha / background-dim / colour-gain adjustable in Save options) |
 | `<stem>_manual_instances_color.png` | Per-instance colour field alone on black; overlap pixels average their owners' colours |
 | `<stem>_manual_history.csv` | Audit log: `step,action,ids_before,id_after,pixels_changed,note` |
-| `<stem>_manual_centerlines.json` | Optional interchange: `{"id", "centerline_xy" [(x,y)…], "width_px"}` per filament |
+| `<stem>_manual_centerlines.json` | Interchange (used for nnU-Net labels): `{"id", "centerline_xy" [(x,y)…], "width_px"}` per filament |
 | `<stem>_manual_original.<ext>` | Copy of the source image, so the folder is self-contained for later correction rounds |
 | `<stem>_manual_blobs.npz` | Blob instances only (same CSR format) — written only when blobs exist, deleted when the last one is removed |
 | `<stem>_manual_classes.json` | `{"filament_ids": [...], "blob_ids": [...]}` |
@@ -231,6 +231,20 @@ A blob-aware script merges the two with `{**load(multilabel), **load(blobs)}` �
 IDs never collide. The only shared artifact showing blobs is the human-preview
 `_overlay.png`. Existing flat and layered TIFF annotations can still be opened,
 but the app no longer writes TIFF companions.
+
+## Preparing nnU-Net training data
+
+Annotated real SEM images can be added to the nnU-Net line-segmentation training
+set of [CNT_SEM](https://github.com/Jorallan/CNT_SEM):
+
+1. Annotate each image here and save (`Ctrl+S`); this writes `<stem>_manual/`
+   including `<stem>_manual_centerlines.json`.
+2. In CNT_SEM, stage the annotated images next to the synthetic pairs. The
+   line labels are rasterised from the per-instance centrelines, not
+   skeletonised from the union mask:
+   `python tools/stage_real_pairs.py --exclude <held-out stem> --repeat 8`
+   Keep at least one annotated image out with `--exclude` to score on.
+3. Train with `UNet/adaptive/train_nnunet_lines.py` (see the CNT_SEM README).
 
 ## Tests
 
