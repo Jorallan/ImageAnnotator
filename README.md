@@ -42,7 +42,7 @@ python -m venv .venv
 ```
 
 `PLECTA Annotator.bat` (Windows) covers the three common cases (it uses a shared
-for a shared environment at `C:\Repos\_envs\py312`, then a local `.venv`):
+environment if present, else a local `.venv`):
 
 | Action | Result |
 | ------ | ------ |
