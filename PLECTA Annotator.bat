@@ -4,14 +4,14 @@ rem    double-click                  start the app
 rem    drag an image onto this file  start with that image open
 rem    "PLECTA Annotator.bat" build  build the standalone dist\ app
 rem
-rem  Python search order: a shared environment (if present), a local .venv, then
-rem  pythonw on PATH. If none has the dependencies, a local .venv is created.
+rem  Python search order: %PLECTA_PYTHON% (if set, path to a pythonw.exe), a local
+rem  .venv, then pythonw on PATH. If none is found, a local .venv is created.
 setlocal
 set "HERE=%~dp0"
 if /i "%~1"=="build" goto :build
 
 set "PY="
-if exist "C:\Repos\_envs\py312\Scripts\pythonw.exe" set "PY=C:\Repos\_envs\py312\Scripts\pythonw.exe"
+if defined PLECTA_PYTHON if exist "%PLECTA_PYTHON%" set "PY=%PLECTA_PYTHON%"
 if not defined PY if exist "%HERE%.venv\Scripts\pythonw.exe" set "PY=%HERE%.venv\Scripts\pythonw.exe"
 if not defined PY (
     where pythonw >nul 2>nul

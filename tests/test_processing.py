@@ -245,7 +245,7 @@ def test_recenter_path_moves_onto_ridge():
     fixed = proc.recenter_path(shifted, prof, max_shift=8.0)
     assert fixed is not None
     mid = fixed[10:-10]
-    assert np.abs(mid[:, 0] - 100.0).mean() < 0.7  # sits on the ridge now
+    assert np.abs(mid[:, 0] - 100.0).mean() < 0.7  # sits on the ridge
     # no crest anywhere -> recentering declines rather than guessing
     off_ridge = np.stack([np.full_like(xs, 30.0), xs], axis=1)
     prof2 = proc.measure_widths_fwhm(img, bg, off_ridge, polarity=1)
